@@ -28,4 +28,11 @@ public class VehicleCardsTest {
         assertNotEquals("--", VehicleCards.number(snapshot, "electric_recent_raw", -99.9, 99.9));
         assertEquals("--", VehicleCards.number(snapshot, "fuel_recent_raw", 0, 51.1));
     }
+    @Test public void missingPermissionIsDifferentFromMissingTelemetry() throws Exception {
+        assertFalse(VehicleCards.permissionDenied(null, "ac_start"));
+        JSONObject snapshot = new JSONObject().put("ac_start_error", "SecurityException: missing BYDAUTO_AC_COMMON")
+            .put("electric_recent_raw", 10.5);
+        assertTrue(VehicleCards.permissionDenied(snapshot, "ac_start"));
+        assertFalse(VehicleCards.permissionDenied(snapshot, "electric_recent_raw"));
+    }
 }

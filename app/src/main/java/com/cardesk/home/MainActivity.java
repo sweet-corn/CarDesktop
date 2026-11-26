@@ -68,7 +68,9 @@ public class MainActivity extends Activity {
     private final TextView[] tyreReadings = new TextView[4];
     private TextView tripDistance, tripElectric, tripFuel, vehicleDataStatus;
     private AdbConnectionManager adbConnection;
-    private EmbeddedMapView embeddedMap;
+    private static final String SPLIT_FULL_MUSIC = "split_full_music";
+    private EmbeddedAppView embeddedMap, embeddedMusic;
+    private boolean restoreDesktopOnResume;
     private TextView climateStatus;
     private final android.content.BroadcastReceiver musicUpdates = new android.content.BroadcastReceiver() {
         @Override public void onReceive(android.content.Context context, Intent intent) {
@@ -249,7 +251,8 @@ public class MainActivity extends Activity {
         if (tripDistance != null) tripDistance.setText("本次里程  " + distance + " km");
         if (tripElectric != null) tripElectric.setText("最近电耗  " + electric + " kWh/100km");
         if (tripFuel != null) tripFuel.setText("最近油耗  " + fuel + " L/100km");
-        if (vehicleDataStatus != null) vehicleDataStatus.setText(data == null ? "无快照 · 点击诊断"
+        if (vehicleDataStatus != null) vehicleDataStatus.setText(VehicleCards.permissionDenied(data, "trip_distance_raw") ? "本次里程未授权 · 点击诊断"
+            : data == null ? "无快照 · 点击诊断"
             : "--".equals(distance) && "--".equals(electric) && "--".equals(fuel) ? "行程接口无有效值 · 点击诊断" : "车辆行程数据 · 点击诊断");
         if (climateStatus != null) climateStatus.setText("空调  " + climateSummary(data));
     }
@@ -352,12 +355,23 @@ public class MainActivity extends Activity {
             .setNegativeButton("取消", null).show();
     }
     private String climateSummary(org.json.JSONObject data) {
+        if (VehicleCards.permissionDenied(data, "ac_start")) return "车机未授权 · 请用原车空调";
         int power = VehicleCards.code(data, "ac_start", 0, 1), wind = VehicleCards.code(data, "ac_wind", 0, 7);
         return (power < 0 ? "状态未知" : power == 1 ? "开启" : "关闭") + " · 主 " + VehicleCards.temperature(data, 1)
             + " / 副 " + VehicleCards.temperature(data, 2) + " · 风量 " + (wind < 0 ? "--" : wind);
     }
     private void showClimateControls() {
         org.json.JSONObject data = vehicleBridge.data();
+        if (VehicleCards.permissionDenied(data, "ac_start")) {
+            AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle("车机未授权空调接口")
+                .setMessage("无线 ADB 已连接，但车机没有授予辅助进程空调权限。CarDesk 不会发送空调指令。请使用原车空调栏。")
+                .setNeutralButton("桥接诊断", (d, i) -> showVehicleBridge()).setNegativeButton("关闭", null);
+            Intent settings = originalCarSettings();
+            if (settings != null) dialog.setPositiveButton("原车设置", (d, i) -> {
+                try { startActivity(settings); } catch (RuntimeException error) { toast("原车设置无法打开，请使用原车空调栏"); }
+            });
+            dialog.show(); return;
+        }
         if (VehicleCards.code(data, "ac_start", 0, 1) < 0) { showVehicleBridge(); return; }
         List<ChoicePanel.Item> items = new ArrayList<>();
         items.add(new ChoicePanel.Item("开启空调", "仅停车测试；请求后核对原车状态", null, false, () -> sendClimateCommand("power:1")));
@@ -368,6 +382,15 @@ public class MainActivity extends Activity {
                 () -> sendClimateCommand("wind:" + value)));
         }
         ChoicePanel.show(this, "空调控制（实验）", climateSummary(data), items);
+    }
+    private Intent originalCarSettings() {
+        String pkg = "com.byd.carsettings";
+        try {
+            int flags = getPackageManager().getApplicationInfo(pkg, 0).flags;
+            if ((flags & (android.content.pm.ApplicationInfo.FLAG_SYSTEM | android.content.pm.ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0)
+                return getPackageManager().getLaunchIntentForPackage(pkg);
+        } catch (PackageManager.NameNotFoundException ignored) { }
+        return null;
     }
     private void sendClimateCommand(String command) {
         new AlertDialog.Builder(this).setTitle("确认空调操作")
@@ -554,10 +577,14 @@ public class MainActivity extends Activity {
         if (!hasMusicAccess()) requestMusicAccess();
     }
     private void openMusic() {
+        String name = selectedMusicPackage();
+        if (name.isEmpty()) selectMusic(); else launch(name);
+    }
+    private String selectedMusicPackage() {
         String name = prefs.getString("music_app", "");
         android.media.session.MediaController controller = musicSession.controller();
         if (name.isEmpty() && controller != null) name = controller.getPackageName();
-        if (name.isEmpty()) selectMusic(); else launch(name);
+        return name;
     }
     private void controlMusic(boolean next) {
         int request = ++musicCommandGeneration;
@@ -684,6 +711,7 @@ public class MainActivity extends Activity {
     }
     @Override protected void onResume() {
         super.onResume(); active = true;
+        if (restoreDesktopOnResume) { restoreDesktopOnResume = false; rebuildHome(); }
         if (!musicAutoAuthorizationAttempted && prefs.getBoolean("adb_auto", true)) {
             musicAutoAuthorizationAttempted = true;
             if (!hasMusicAccess()) requestMusicAccess();
@@ -707,7 +735,7 @@ public class MainActivity extends Activity {
         speedMonitor.stop();
     }
     @Override protected void onStop() {
-        if (embeddedMap != null) rebuildHome();
+        if (embeddedMap != null) { closeEmbeddedMap(); restoreDesktopOnResume = true; }
         super.onStop();
     }
     @Override protected void onDestroy() { closeEmbeddedMap(); adbConnection.close(); speedMonitor.stop(); musicSession.stop(); if (videoWallpaper != null) videoWallpaper.stopPlayback(); super.onDestroy(); }
@@ -735,6 +763,7 @@ public class MainActivity extends Activity {
         }).setNegativeButton("取消", null).show();
     }
     private void rebuildHome() {
+        restoreDesktopOnResume = false;
         closeEmbeddedMap();
         if (videoWallpaper != null) videoWallpaper.stopPlayback(); buildHome(); hideSystemBars();
         if (active) { if (prefs.getBoolean("show_speed", true)) speedMonitor.start(); else speedMonitor.stop(); }
@@ -789,7 +818,8 @@ public class MainActivity extends Activity {
         panel.category("按键设置");
         panel.action("右侧功能按钮", "显示、排序并绑定应用；也可长按按键", "管理", this::editNavOrder);
         panel.category("导航与音乐");
-        panel.action("音乐 / 导航 3:7", "实验：左侧桌面音乐，右侧虚拟屏导航；仅停车配置", "打开", () -> { panel.dismiss(); openCustomSplit(); });
+        panel.action("音乐 / 导航 3:7", "左侧音乐，右侧虚拟屏导航；仅停车配置", "打开", () -> { panel.dismiss(); openCustomSplit(); });
+        panel.toggle("分屏左侧使用完整音乐 App", "实验：复用默认播放器；不兼容则显示音乐卡片", SPLIT_FULL_MUSIC, false);
         panel.action("默认导航应用", "选择高德、百度或腾讯地图", "选择", this::selectNavigation);
         panel.action("默认音乐应用", "指定播放器或跟随当前播放", "选择", this::selectMusic);
         panel.action("音乐通知使用权", "自动ADB授权；可访问通知和媒体信息，不清除通知", "授权", this::requestMusicAccess);
@@ -813,12 +843,35 @@ public class MainActivity extends Activity {
     private int adbPort() { return prefs.getInt("adb_port", 5555); }
 
     private void openCustomSplit() {
-        if (getResources().getConfiguration().orientation != android.content.res.Configuration.ORIENTATION_LANDSCAPE) {
-            toast("请切换到横屏后再打开 3:7 分屏"); return;
-        }
         String map = prefs.getString("navigation_app", "");
         Intent intent = map.isEmpty() ? null : getPackageManager().getLaunchIntentForPackage(map);
         if (intent == null || intent.getComponent() == null) { toast("请先选择已安装的地图"); selectNavigation(); return; }
+        openSplitForMap(intent);
+    }
+    private String splitCompatibilityKey(Intent target) {
+        String pkg = target.getComponent().getPackageName();
+        try {
+            long installed = getPackageManager().getPackageInfo(pkg, 0).lastUpdateTime;
+            return "split_rejected_" + target.getComponent().flattenToShortString() + "_" + installed + "_" + android.os.Build.FINGERPRINT;
+        } catch (PackageManager.NameNotFoundException ignored) { return ""; }
+    }
+    private void openSplitForMap(Intent intent) {
+        if (!active || embeddedMap != null || isFinishing() || isDestroyed()) return;
+        if (getResources().getConfiguration().orientation != android.content.res.Configuration.ORIENTATION_LANDSCAPE) {
+            toast("请切换到横屏后再打开 3:7 分屏"); return;
+        }
+        String compatibilityKey = splitCompatibilityKey(intent);
+        if (!compatibilityKey.isEmpty() && prefs.getBoolean(compatibilityKey, false)) {
+            String pkg = intent.getComponent().getPackageName();
+            AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle("此版本地图不支持辅助显示屏")
+                .setMessage("车机曾明确拒绝将该地图放到右侧。你仍可使用全屏模式，默认地图不会被更改。")
+                .setPositiveButton("全屏打开", (d, i) -> launch(pkg)).setNegativeButton("取消", null);
+            Intent amap = getPackageManager().getLaunchIntentForPackage("com.autonavi.amapauto");
+            if (amap != null && amap.getComponent() != null && !pkg.equals(amap.getComponent().getPackageName())
+                    && !prefs.getBoolean(splitCompatibilityKey(amap), false))
+                dialog.setNeutralButton("用高德分屏", (d, i) -> openSplitForMap(amap));
+            dialog.show(); return;
+        }
         closeEmbeddedMap();
         if (videoWallpaper != null) { videoWallpaper.stopPlayback(); videoWallpaper = null; }
         topMusic = null; climateStatus = null; speedLabel = null;
@@ -828,26 +881,103 @@ public class MainActivity extends Activity {
         LinearLayout header = new LinearLayout(this); header.setGravity(Gravity.CENTER_VERTICAL); header.setPadding(dp(12), 0, dp(12), 0);
         android.widget.Button back = new android.widget.Button(this); back.setText("返回桌面"); back.setOnClickListener(v -> rebuildHome()); header.addView(back);
         TextView title = text("   音乐 / 导航 3:7", 16, INK); header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
-        android.widget.Button full = new android.widget.Button(this); full.setText("全屏打开地图"); full.setOnClickListener(v -> { rebuildHome(); chooseNavigation(); }); header.addView(full);
+        android.widget.Button musicMode = new android.widget.Button(this); musicMode.setText("完整音乐"); musicMode.setEnabled(false); header.addView(musicMode);
+        android.widget.Button fullMusic = new android.widget.Button(this); fullMusic.setText("全屏音乐");
+        fullMusic.setOnClickListener(v -> {
+            // Capture the active session's package before leaving the split page.
+            String player = selectedMusicPackage();
+            rebuildHome();
+            if (player.isEmpty()) selectMusic(); else launch(player);
+        });
+        header.addView(fullMusic);
+        android.widget.Button full = new android.widget.Button(this); full.setText("全屏打开地图"); full.setOnClickListener(v -> { rebuildHome(); launch(intent.getComponent().getPackageName()); }); header.addView(full);
         page.addView(header, new LinearLayout.LayoutParams(-1, -2));
         LinearLayout panes = new LinearLayout(this); panes.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+        FrameLayout musicPane = new FrameLayout(this);
         ScrollView music = new ScrollView(this); music.setFillViewport(true);
         LinearLayout left = new LinearLayout(this); left.setOrientation(LinearLayout.VERTICAL); left.setGravity(Gravity.CENTER_VERTICAL); left.setPadding(dp(8), dp(8), dp(8), dp(8));
         TextView heading = text("音乐", 22, INK); heading.setGravity(Gravity.CENTER); left.addView(heading);
         View card = musicCard(); left.addView(card, new LinearLayout.LayoutParams(-1, dp(110)));
-        music.addView(left); panes.addView(music, new LinearLayout.LayoutParams(0, -1, 3f));
-        embeddedMap = new EmbeddedMapView(this, intent, adbConnection, adbHost(), adbPort());
+        TextView musicNote = text("", 13, INK); musicNote.setGravity(Gravity.CENTER); left.addView(musicNote);
+        music.addView(left); musicPane.addView(music, new FrameLayout.LayoutParams(-1, -1));
+        panes.addView(musicPane, new LinearLayout.LayoutParams(0, -1, 3f));
+        embeddedMap = new EmbeddedAppView(this, intent, adbConnection, adbHost(), adbPort(), "地图", new EmbeddedAppView.Listener() {
+            @Override public void ready() {
+                if (!musicPane.isAttachedToWindow() || embeddedMap == null) return;
+                musicMode.setEnabled(true);
+                if (prefs.getBoolean(SPLIT_FULL_MUSIC, false)) {
+                    EmbeddedAppView mapView = embeddedMap;
+                    musicPane.post(() -> {
+                        if (embeddedMap == mapView && embeddedMusic == null)
+                            openEmbeddedMusic(intent.getComponent().getPackageName(), musicPane, music, musicNote, musicMode);
+                    });
+                }
+            }
+            @Override public void failed(String message, boolean incompatible) {
+                if (incompatible && !compatibilityKey.isEmpty()) prefs.edit().putBoolean(compatibilityKey, true).apply();
+                // Manual music remains available even if this map could not be started.
+                musicMode.setEnabled(true);
+            }
+        });
+        String mapPackage = intent.getComponent().getPackageName();
+        musicMode.setOnClickListener(v -> {
+            if (embeddedMusic != null) {
+                closeEmbeddedMusic(); music.setVisibility(View.VISIBLE); musicNote.setText(""); musicMode.setText("完整音乐");
+            } else openEmbeddedMusic(mapPackage, musicPane, music, musicNote, musicMode);
+        });
         panes.addView(embeddedMap, new LinearLayout.LayoutParams(0, -1, 7f));
         page.addView(panes, new LinearLayout.LayoutParams(-1, 0, 1f));
         setContentView(page); hideSystemBars(); updateMusic();
     }
+    private void openEmbeddedMusic(String mapPackage, FrameLayout pane, View card, TextView note, android.widget.Button mode) {
+        if (!pane.isAttachedToWindow() || embeddedMap == null || embeddedMusic != null) return;
+        String player = selectedMusicPackage();
+        Intent target = player.isEmpty() ? null : getPackageManager().getLaunchIntentForPackage(player);
+        if (target == null || target.getComponent() == null) {
+            note.setText("请在音乐卡片中选择播放器，或先播放歌曲，再点「完整音乐」。"); return;
+        }
+        if (player.equals(mapPackage) || player.equals(getPackageName())) {
+            note.setText("此应用不能同时作为地图和播放器使用。请选择其他播放器。"); return;
+        }
+        String key = splitCompatibilityKey(target);
+        if (!key.isEmpty() && prefs.getBoolean(key, false)) {
+            note.setText("此版本播放器不支持辅屏，可使用顶部「全屏音乐」。"); return;
+        }
+        note.setText("");
+        embeddedMusic = new EmbeddedAppView(this, target, adbConnection, adbHost(), adbPort(), "播放器", new EmbeddedAppView.Listener() {
+            @Override public void ready() { }
+            @Override public void failed(String message, boolean incompatible) {
+                if (incompatible && !key.isEmpty()) prefs.edit().putBoolean(key, true).apply();
+                EmbeddedAppView failed = embeddedMusic;
+                // Texture and display callbacks must finish before removing their view.
+                pane.post(() -> {
+                    if (failed == null || embeddedMusic != failed || failed.getParent() != pane) return;
+                    closeEmbeddedMusic(); card.setVisibility(View.VISIBLE); mode.setText("完整音乐");
+                    note.setText(message + "\n已切回音乐卡片");
+                });
+            }
+        });
+        card.setVisibility(View.GONE); mode.setText("音乐卡片");
+        pane.addView(embeddedMusic, new FrameLayout.LayoutParams(-1, -1));
+    }
+    private void closeEmbeddedMusic() {
+        if (embeddedMusic == null) return;
+        EmbeddedAppView old = embeddedMusic; embeddedMusic = null; old.close();
+        if (old.getParent() instanceof android.view.ViewGroup) ((android.view.ViewGroup) old.getParent()).removeView(old);
+    }
     private void closeEmbeddedMap() {
+        closeEmbeddedMusic();
         if (embeddedMap == null) return;
-        embeddedMap.close(); embeddedMap = null;
+        EmbeddedAppView old = embeddedMap; embeddedMap = null; old.close();
     }
     private void showVehicleBridge() {
+        org.json.JSONObject data = vehicleBridge.data();
+        String denied = "";
+        if (VehicleCards.permissionDenied(data, "ac_start")) denied += "\n空调：ADB 辅助进程缺少厂商权限";
+        if (VehicleCards.permissionDenied(data, "trip_distance_raw")) denied += "\n本次里程：ADB 辅助进程缺少厂商权限";
         new AlertDialog.Builder(this).setTitle("车辆只读桥接（实验）")
-            .setMessage(adbConnection.diagnostics() + "\n\n实时接口值／错误：\n" + vehicleBridge.diagnostics() + "\n\n桥接到期后可手动重新连接。请与原车界面对照数据。")
+            .setMessage(adbConnection.diagnostics() + (denied.isEmpty() ? "" : "\n接口权限：" + denied)
+                + "\n\n实时接口值／错误：\n" + vehicleBridge.diagnostics() + "\n\n桥接到期后可手动重新连接。请与原车界面对照数据。")
             .setPositiveButton("无线ADB", (dialog, which) -> showAdbConnection())
             .setNeutralButton("刷新", (dialog, which) -> showVehicleBridge())
             .setNegativeButton("关闭", null).show();

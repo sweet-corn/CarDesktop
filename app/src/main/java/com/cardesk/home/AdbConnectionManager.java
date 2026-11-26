@@ -15,6 +15,7 @@ public final class AdbConnectionManager {
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private volatile LocalAdbClient client;
     private volatile LocalAdbClient permissionClient;
+    private Runnable commandTimeout;
     private final ExecutorService permissions = Executors.newSingleThreadExecutor();
     private boolean granting;
     private int generation;
@@ -93,29 +94,30 @@ public final class AdbConnectionManager {
         if (!VehicleBridge.isClimateCommand(command)) { complete.accept("不支持的空调操作"); return; }
         executeFixedCommand(host, port, VehicleBridge.startCommand(command), 8192, complete);
     }
-    void launchMap(String host, int port, android.content.ComponentName target, int display, java.util.function.Consumer<String> complete) {
+    Runnable launchOnDisplay(String host, int port, android.content.ComponentName target, int display, java.util.function.Consumer<String> complete) {
         String component = target.flattenToString();
-        if (display <= 0 || !component.matches("[a-zA-Z0-9_.$/]+")) { complete.accept("地图启动参数无效"); return; }
-        executeFixedCommand(host, port, "am start --display " + display + " -a android.intent.action.MAIN"
-            + " -c android.intent.category.LAUNCHER -n '" + component + "'; echo MAP_RESULT:$?", complete);
+        if (display <= 0 || !component.matches("[a-zA-Z0-9_.$/]+")) { complete.accept("分屏启动参数无效"); return () -> { }; }
+        return executeFixedCommand(host, port, "am start --display " + display + " -a android.intent.action.MAIN"
+            + " -c android.intent.category.LAUNCHER -n '" + component + "'; echo MAP_RESULT:$?", 2048, complete);
     }
-    void mapGesture(String host, int port, int display, int x, int y, int endX, int endY, int duration, java.util.function.Consumer<String> complete) {
-        if (display <= 0) { complete.accept("地图画面已关闭"); return; }
+    Runnable displayGesture(String host, int port, int display, int x, int y, int endX, int endY, int duration, java.util.function.Consumer<String> complete) {
+        if (display <= 0) { complete.accept("分屏画面已关闭"); return () -> { }; }
         String gesture = duration == 0 ? "tap " + x + " " + y : "swipe " + x + " " + y + " " + endX + " " + endY + " " + duration;
-        executeFixedCommand(host, port, "input touchscreen -d " + display + " " + gesture + "; echo TOUCH_RESULT:$?", complete);
+        return executeFixedCommand(host, port, "input touchscreen -d " + display + " " + gesture + "; echo TOUCH_RESULT:$?", 1024, complete);
     }
     private void executeFixedCommand(String host, int port, String command, java.util.function.Consumer<String> complete) {
         executeFixedCommand(host, port, command, 1024, complete);
     }
-    private void executeFixedCommand(String host, int port, String command, int limit, java.util.function.Consumer<String> complete) {
-        if (granting) { complete.accept("ADB操作正在执行，请稍候"); return; }
+    private Runnable executeFixedCommand(String host, int port, String command, int limit, java.util.function.Consumer<String> complete) {
+        if (granting) { complete.accept("ADB操作正在执行，请稍候"); return () -> { }; }
         granting = true;
         LocalAdbClient connection = new LocalAdbClient(context); permissionClient = connection;
         Runnable timeout = () -> {
             if (permissionClient != connection) return;
-            permissionClient = null; granting = false; connection.close();
+            cancelCommand();
             complete.accept("ADB操作超时，结果未知，请检查系统授权及实际状态");
         };
+        commandTimeout = timeout;
         main.postDelayed(timeout, 70000);
         permissions.execute(() -> {
             String result;
@@ -133,14 +135,20 @@ public final class AdbConnectionManager {
             main.post(() -> {
                 main.removeCallbacks(timeout);
                 if (permissionClient != connection) return;
-                permissionClient = null; granting = false; complete.accept(output);
+                cancelCommand(); complete.accept(output);
             });
         });
+        return () -> { if (permissionClient == connection) cancelCommand(); };
+    }
+    private void cancelCommand() {
+        if (commandTimeout != null) main.removeCallbacks(commandTimeout);
+        commandTimeout = null;
+        LocalAdbClient pending = permissionClient; permissionClient = null; granting = false;
+        if (pending != null) pending.close();
     }
     public void close() {
         disconnect(); worker.shutdownNow(); observer = () -> { };
-        LocalAdbClient pending = permissionClient; permissionClient = null;
-        if (pending != null) pending.close(); permissions.shutdownNow();
+        cancelCommand(); permissions.shutdownNow();
     }
 
     static final class LineBuffer {
