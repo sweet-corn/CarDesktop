@@ -18,7 +18,9 @@ import javax.crypto.Cipher;
 final class AdbIdentity {
     private final PrivateKey privateKey;
     private final RSAPublicKey publicKey;
-    AdbIdentity(Context context) throws Exception {
+    static synchronized AdbIdentity load(Context context) throws Exception { return new AdbIdentity(context); }
+
+    private AdbIdentity(Context context) throws Exception {
         android.content.SharedPreferences prefs = context.getSharedPreferences("adb_identity", Context.MODE_PRIVATE);
         String privateValue = prefs.getString("private", "");
         String publicValue = prefs.getString("public", "");

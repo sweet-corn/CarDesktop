@@ -24,14 +24,15 @@ final class LocalAdbClient implements Closeable {
     private DataInputStream input;
     private OutputStream output;
     LocalAdbClient(Context context) { this.context = context.getApplicationContext(); }
-    void connect(String host, int port, Consumer<String> state) throws Exception {
+    static final class AuthorizationRequired extends IOException { }
+    void connect(String host, int port, boolean allowPrompt, Consumer<String> state) throws Exception {
         InetAddress address = InetAddress.getByName(host);
         if (!(address.isLoopbackAddress() || NetworkInterface.getByInetAddress(address) != null))
             throw new IOException("仅允许连接本机ADB地址，不能连接其他设备");
         state.accept("正在连接本机ADB…");
         socket.connect(new InetSocketAddress(address, port), 5000); socket.setSoTimeout(60000); socket.setTcpNoDelay(true);
         input = new DataInputStream(socket.getInputStream()); output = socket.getOutputStream();
-        AdbIdentity identity = new AdbIdentity(context);
+        AdbIdentity identity = AdbIdentity.load(context);
         write(CNXN, 0x01000000, 4096, "host::cardesk\0".getBytes("UTF-8"));
         boolean signed = false, sentPublic = false;
         for (int count = 0; count < 8; count++) {
@@ -40,6 +41,7 @@ final class LocalAdbClient implements Closeable {
             if (packet.command != AUTH || packet.arg0 != 1) throw new IOException("非传统ADB协议；不支持配对码/TLS端口");
             if (!signed) { write(AUTH, 2, 0, identity.sign(packet.data)); signed = true; }
             else if (!sentPublic) {
+                if (!allowPrompt) throw new AuthorizationRequired();
                 state.accept("等待调试授权：请在系统弹窗允许CarDesk密钥（最长60秒）");
                 write(AUTH, 3, 0, identity.publicPayload()); sentPublic = true;
             } else throw new IOException("ADB认证未获允许，请重新连接并确认授权");

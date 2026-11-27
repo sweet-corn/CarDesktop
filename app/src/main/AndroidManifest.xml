@@ -28,7 +28,7 @@
             <action android:name="android.media.browse.MediaBrowserService" />
         </intent>
     </queries>
-    <application android:allowBackup="false" android:label="CarDesk" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:usesCleartextTraffic="false">
+    <application android:allowBackup="false" android:label="CarDesk" android:supportsRtl="true" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:usesCleartextTraffic="false">
         <service android:name=".NavigationAccessibilityService" android:exported="true"
             android:label="CarDesk 导航按键" android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
             <intent-filter>

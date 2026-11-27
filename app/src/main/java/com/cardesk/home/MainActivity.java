@@ -85,6 +85,7 @@ public class MainActivity extends Activity {
         musicSession = new MusicSession(this, this::updateMusic);
         vehicleBridge = new VehicleBridge(this::updateVehicleCards);
         adbConnection = new AdbConnectionManager(this, vehicleBridge);
+        adbConnection.onAuthenticated(this::maybeAuthorizeMusic);
         speedMonitor = new SpeedMonitor(this, value -> { speedText = value; if (speedLabel != null) speedLabel.setText(formatSpeed(value)); });
         java.util.concurrent.ExecutorService probe = java.util.concurrent.Executors.newSingleThreadExecutor();
         probe.execute(() -> {
@@ -97,7 +98,7 @@ public class MainActivity extends Activity {
         buildHome();
         // One attempt on launch; the system owns the RSA authorization prompt.
         if (prefs.getBoolean("adb_auto", true)) {
-            adbConnection.connect(prefs.getString("adb_host", "127.0.0.1"), prefs.getInt("adb_port", 5555));
+            adbConnection.connectOnLaunch(adbHost(), adbPort());
         }
     }
 
@@ -542,6 +543,14 @@ public class MainActivity extends Activity {
         return false;
     }
     private void requestMusicAccess() {
+        requestMusicAccess(true);
+    }
+    private void maybeAuthorizeMusic() {
+        if (!active || musicAutoAuthorizationAttempted || !prefs.getBoolean("adb_auto", true)) return;
+        musicAutoAuthorizationAttempted = true;
+        requestMusicAccess(false);
+    }
+    private void requestMusicAccess(boolean interactive) {
         if (hasMusicAccess() || musicAuthorizationPending) return;
         musicAuthorizationPending = true;
         adbConnection.grantMusicAccess(prefs.getString("adb_host", "127.0.0.1"), prefs.getInt("adb_port", 5555), result -> {
@@ -554,7 +563,8 @@ public class MainActivity extends Activity {
                         if (active && pendingMusicCommand != null) awaitMusicController(pendingMusicCommand, musicCommandGeneration, 0);
                     } else {
                         pendingMusicCommand = null;
-                        new AlertDialog.Builder(this).setTitle("音乐授权未生效")
+                         if (!interactive) return;
+                         new AlertDialog.Builder(this).setTitle("音乐授权未生效")
                         .setMessage("系统尚未允许通知监听。\n" + (result.isEmpty() ? "命令无输出，请检查ADB连接和系统限制。" : result))
                         .setPositiveButton("关闭", null)
                         .setNeutralButton("检查ADB", (d, i) -> showAdbConnection()).show();
@@ -711,11 +721,9 @@ public class MainActivity extends Activity {
     }
     @Override protected void onResume() {
         super.onResume(); active = true;
+        adbConnection.foreground(true);
+        if (adbConnection.isAuthenticated()) maybeAuthorizeMusic();
         if (restoreDesktopOnResume) { restoreDesktopOnResume = false; rebuildHome(); }
-        if (!musicAutoAuthorizationAttempted && prefs.getBoolean("adb_auto", true)) {
-            musicAutoAuthorizationAttempted = true;
-            if (!hasMusicAccess()) requestMusicAccess();
-        }
         Intent filterIntent = new Intent(MusicNotificationListener.ACTION_CHANGED);
         android.content.IntentFilter filter = new android.content.IntentFilter(filterIntent.getAction());
         if (android.os.Build.VERSION.SDK_INT >= 33) registerReceiver(musicUpdates, filter, android.content.Context.RECEIVER_NOT_EXPORTED);
@@ -728,6 +736,7 @@ public class MainActivity extends Activity {
     }
     @Override protected void onPause() {
         active = false;
+        adbConnection.foreground(false);
         pendingMusicCommand = null; musicCommandGeneration++; musicHandler.removeCallbacksAndMessages(null);
         if (musicReceiverRegistered) { unregisterReceiver(musicUpdates); musicReceiverRegistered = false; }
         musicSession.stop(); if (videoWallpaper != null) videoWallpaper.pause(); super.onPause();
@@ -842,6 +851,22 @@ public class MainActivity extends Activity {
     private String adbHost() { return prefs.getString("adb_host", "127.0.0.1"); }
     private int adbPort() { return prefs.getInt("adb_port", 5555); }
 
+    private android.widget.Button splitButton(String label, boolean accent) {
+        android.widget.Button button = new android.widget.Button(this);
+        button.setText(label); button.setAllCaps(false); button.setSingleLine(true); button.setTextSize(14);
+        button.setMinWidth(0); button.setMinimumWidth(0);
+        button.setPadding(dp(13), 0, dp(13), 0);
+        android.content.res.ColorStateList ink = new android.content.res.ColorStateList(
+            new int[][]{new int[]{-android.R.attr.state_enabled}, new int[0]},
+            new int[]{0xff8995a0, accent ? 0xff185bb2 : INK});
+        button.setTextColor(ink);
+        button.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x253169a8),
+            shape(accent ? 0xffe1eeff : 0xffedf2f7, 12), null));
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-2, dp(48));
+        p.setMarginStart(dp(8)); button.setLayoutParams(p);
+        return button;
+    }
+
     private void openCustomSplit() {
         String map = prefs.getString("navigation_app", "");
         Intent intent = map.isEmpty() ? null : getPackageManager().getLaunchIntentForPackage(map);
@@ -877,12 +902,16 @@ public class MainActivity extends Activity {
         topMusic = null; climateStatus = null; speedLabel = null;
         java.util.Arrays.fill(tyreReadings, null);
         tripDistance = tripElectric = tripFuel = vehicleDataStatus = null;
-        LinearLayout page = new LinearLayout(this); page.setOrientation(LinearLayout.VERTICAL); page.setBackgroundColor(0xffeef3f7);
-        LinearLayout header = new LinearLayout(this); header.setGravity(Gravity.CENTER_VERTICAL); header.setPadding(dp(12), 0, dp(12), 0);
-        android.widget.Button back = new android.widget.Button(this); back.setText("返回桌面"); back.setOnClickListener(v -> rebuildHome()); header.addView(back);
-        TextView title = text("   音乐 / 导航 3:7", 16, INK); header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
-        android.widget.Button musicMode = new android.widget.Button(this); musicMode.setText("完整音乐"); musicMode.setEnabled(false); header.addView(musicMode);
-        android.widget.Button fullMusic = new android.widget.Button(this); fullMusic.setText("全屏音乐");
+        LinearLayout page = new LinearLayout(this); page.setOrientation(LinearLayout.VERTICAL); page.setBackgroundColor(0xffe9eff5);
+        LinearLayout header = new LinearLayout(this); header.setGravity(Gravity.CENTER_VERTICAL); header.setPadding(dp(8), dp(6), dp(16), dp(6));
+        header.setBackgroundColor(Color.WHITE);
+        android.widget.Button back = splitButton("‹  桌面", false); back.setContentDescription("返回桌面"); back.setOnClickListener(v -> rebuildHome()); header.addView(back);
+        TextView title = text("音乐 · 导航", 18, INK); title.setTypeface(null, Typeface.BOLD);
+        title.setPaddingRelative(dp(12), 0, 0, 0); title.setSingleLine(true); title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        android.widget.Button swap = splitButton("⇄  交换左右", true); header.addView(swap);
+        android.widget.Button musicMode = splitButton("完整音乐", false); musicMode.setEnabled(false); header.addView(musicMode);
+        android.widget.Button fullMusic = splitButton("全屏音乐", false);
         fullMusic.setOnClickListener(v -> {
             // Capture the active session's package before leaving the split page.
             String player = selectedMusicPackage();
@@ -890,10 +919,24 @@ public class MainActivity extends Activity {
             if (player.isEmpty()) selectMusic(); else launch(player);
         });
         header.addView(fullMusic);
-        android.widget.Button full = new android.widget.Button(this); full.setText("全屏打开地图"); full.setOnClickListener(v -> { rebuildHome(); launch(intent.getComponent().getPackageName()); }); header.addView(full);
+        android.widget.Button full = splitButton("全屏地图", false); full.setOnClickListener(v -> { rebuildHome(); launch(intent.getComponent().getPackageName()); }); header.addView(full);
         page.addView(header, new LinearLayout.LayoutParams(-1, -2));
-        LinearLayout panes = new LinearLayout(this); panes.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+        LinearLayout panes = new LinearLayout(this);
+        panes.setPadding(dp(10), dp(10), dp(10), dp(10));
+        Runnable setPaneOrder = () -> {
+            boolean mapLeft = prefs.getBoolean("split_map_left", false);
+            // Reverse placement without removing either view or changing display sizes.
+            panes.setLayoutDirection(mapLeft ? View.LAYOUT_DIRECTION_RTL : View.LAYOUT_DIRECTION_LTR);
+            swap.setContentDescription(mapLeft ? "交换左右，当前地图在左、音乐在右" : "交换左右，当前音乐在左、地图在右");
+        };
+        setPaneOrder.run();
+        swap.setOnClickListener(v -> {
+            prefs.edit().putBoolean("split_map_left", !prefs.getBoolean("split_map_left", false)).apply();
+            setPaneOrder.run();
+        });
         FrameLayout musicPane = new FrameLayout(this);
+        musicPane.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+        musicPane.setBackground(shape(0xfff8fbff, 14)); musicPane.setClipToOutline(true);
         ScrollView music = new ScrollView(this); music.setFillViewport(true);
         LinearLayout left = new LinearLayout(this); left.setOrientation(LinearLayout.VERTICAL); left.setGravity(Gravity.CENTER_VERTICAL); left.setPadding(dp(8), dp(8), dp(8), dp(8));
         TextView heading = text("音乐", 22, INK); heading.setGravity(Gravity.CENTER); left.addView(heading);
@@ -919,12 +962,15 @@ public class MainActivity extends Activity {
                 musicMode.setEnabled(true);
             }
         });
+        embeddedMap.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+        embeddedMap.setBackground(shape(0xff1c2630, 14)); embeddedMap.setClipToOutline(true);
         String mapPackage = intent.getComponent().getPackageName();
         musicMode.setOnClickListener(v -> {
             if (embeddedMusic != null) {
                 closeEmbeddedMusic(); music.setVisibility(View.VISIBLE); musicNote.setText(""); musicMode.setText("完整音乐");
             } else openEmbeddedMusic(mapPackage, musicPane, music, musicNote, musicMode);
         });
+        View gap = new View(this); panes.addView(gap, new LinearLayout.LayoutParams(dp(10), -1));
         panes.addView(embeddedMap, new LinearLayout.LayoutParams(0, -1, 7f));
         page.addView(panes, new LinearLayout.LayoutParams(-1, 0, 1f));
         setContentView(page); hideSystemBars(); updateMusic();
@@ -971,22 +1017,37 @@ public class MainActivity extends Activity {
         EmbeddedAppView old = embeddedMap; embeddedMap = null; old.close();
     }
     private void showVehicleBridge() {
+        TextView snapshot = text("", 14, INK);
+        snapshot.setTextIsSelectable(true);
+        snapshot.setPadding(dp(22), dp(12), dp(22), dp(16));
+        ScrollView scroll = new ScrollView(this); scroll.addView(snapshot);
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("车辆数据诊断").setView(scroll)
+            .setNeutralButton("无线 ADB 设置", (d, i) -> showAdbConnection())
+            .setPositiveButton("关闭", null).create();
+        Runnable refresh = new Runnable() {
+            @Override public void run() {
+                if (!dialog.isShowing()) return;
+                String value = vehicleDiagnostics();
+                if (!android.text.TextUtils.equals(snapshot.getText(), value)) snapshot.setText(value);
+                snapshot.postDelayed(this, 2000);
+            }
+        };
+        dialog.setOnDismissListener(d -> snapshot.removeCallbacks(refresh));
+        dialog.show(); refresh.run();
+    }
+    private String vehicleDiagnostics() {
         org.json.JSONObject data = vehicleBridge.data();
         String denied = "";
         if (VehicleCards.permissionDenied(data, "ac_start")) denied += "\n空调：ADB 辅助进程缺少厂商权限";
         if (VehicleCards.permissionDenied(data, "trip_distance_raw")) denied += "\n本次里程：ADB 辅助进程缺少厂商权限";
-        new AlertDialog.Builder(this).setTitle("车辆只读桥接（实验）")
-            .setMessage(adbConnection.diagnostics() + (denied.isEmpty() ? "" : "\n接口权限：" + denied)
-                + "\n\n实时接口值／错误：\n" + vehicleBridge.diagnostics() + "\n\n桥接到期后可手动重新连接。请与原车界面对照数据。")
-            .setPositiveButton("无线ADB", (dialog, which) -> showAdbConnection())
-            .setNeutralButton("刷新", (dialog, which) -> showVehicleBridge())
-            .setNegativeButton("关闭", null).show();
+        return adbConnection.diagnostics() + (denied.isEmpty() ? "" : "\n接口权限：" + denied)
+            + "\n\n实时接口值／错误：\n" + vehicleBridge.diagnostics() + "\n\n查看胎压和能耗不需要单独授权。请与原车界面对照数据。";
     }
     private void showAdbConnection() {
         android.content.Context themed = new android.view.ContextThemeWrapper(this, android.R.style.Theme_Material_Light_Dialog_Alert);
         LinearLayout content = new LinearLayout(themed); content.setOrientation(LinearLayout.VERTICAL); content.setPadding(dp(20), dp(8), dp(20), dp(12));
-        TextView note = new TextView(themed); note.setText("Android 10传统TCP ADB（非配对码/TLS）。仅连接本机，不启用调试、不更改系统设置。首次需允许调试密钥。5555只是常见默认值，请填写车机实际端口。");
-        note.setText("默认启动时自动连接，无需填写。首次请在系统调试授权弹窗勾选“始终允许”并确认。只有默认连接失败时才需要展开高级配置。仅支持本机传统TCP ADB，不支持配对码/TLS。");
+        TextView note = new TextView(themed);
+        note.setText("首次在系统弹窗勾选“始终允许”即可。后续使用同一密钥自动连接，胎压、能耗无需单独授权。如果车机清除了授权，可在这里手动连接。仅支持本机传统 TCP ADB，不支持配对码/TLS。");
         note.setTextColor(INK); note.setTextSize(13); content.addView(note);
         TextView advanced = new TextView(themed); advanced.setText("高级配置：地址与端口 ▾"); advanced.setTextColor(0xff087bff); advanced.setPadding(0, dp(12), 0, dp(8)); content.addView(advanced);
         LinearLayout advancedFields = new LinearLayout(themed); advancedFields.setOrientation(LinearLayout.VERTICAL); advancedFields.setVisibility(View.GONE); content.addView(advancedFields);

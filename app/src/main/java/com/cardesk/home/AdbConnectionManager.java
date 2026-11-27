@@ -22,26 +22,56 @@ public final class AdbConnectionManager {
     private String state = "未连接";
     private String bridgeOutput = "尚无启动输出";
     private boolean sampleSeen;
+    private boolean authorizing, foreground, reconnectNeeded, sessionAuthenticated;
+    private Runnable authenticated = () -> { };
+    private boolean trustedBefore() { return context.getSharedPreferences("adb_identity", Context.MODE_PRIVATE).getBoolean("authenticated", false); }
+    private void rememberAuthentication() { context.getSharedPreferences("adb_identity", Context.MODE_PRIVATE).edit().putBoolean("authenticated", true).apply(); }
+    private String host;
+    private int port;
+    private final Runnable reconnect = () -> {
+        if (foreground && reconnectNeeded && client == null) {
+            reconnectNeeded = false;
+            connect(host, port, false);
+        }
+    };
     public String diagnostics() { return state + "\n\n辅助进程输出：\n" + bridgeOutput; }
     private Runnable observer = () -> { };
     public AdbConnectionManager(Context context, VehicleBridge bridge) { this.context = context.getApplicationContext(); this.bridge = bridge; }
     public String state() { return state; }
+    void onAuthenticated(Runnable callback) { authenticated = callback; }
+    boolean isAuthenticated() { return sessionAuthenticated; }
+    void foreground(boolean value) {
+        foreground = value;
+        main.removeCallbacks(reconnect);
+        if (value && reconnectNeeded) main.post(reconnect);
+    }
     public void observe(Runnable callback) { observer = callback == null ? () -> { } : callback; }
     private void update(int request, String message) {
         main.post(() -> { if (generation == request) { state = message; observer.run(); } });
     }
-    public void connect(String host, int port) {
+    void connectOnLaunch(String host, int port) { connect(host, port, !trustedBefore()); }
+    public void connect(String host, int port) { connect(host, port, true); }
+    private void connect(String host, int port, boolean allowPrompt) {
         disconnect();
         if (port < 1 || port > 65535) { state = "端口必须为 1–65535"; observer.run(); return; }
         int request = ++generation;
         sampleSeen = false;
+        this.host = host; this.port = port;
+        authorizing = true;
         bridgeOutput = "尚无启动输出";
         LocalAdbClient current = new LocalAdbClient(context); client = current;
         state = "正在准备ADB连接…"; observer.run();
         worker.execute(() -> {
             try {
-                current.connect(host, port, message -> update(request, message));
-                update(request, "ADB已认证，正在启动只读辅助进程…");
+                current.connect(host, port, allowPrompt, message -> update(request, message));
+                rememberAuthentication();
+                main.post(() -> {
+                    if (generation != request) return;
+                    authorizing = false;
+                    sessionAuthenticated = true;
+                    state = "ADB已认证，正在启动只读辅助进程…";
+                    observer.run(); authenticated.run();
+                });
                 main.postDelayed(() -> {
                     if (generation != request || client != current || sampleSeen) return;
                     state = "ADB已认证，但尚未收到车辆快照；请检查桥接诊断";
@@ -66,19 +96,30 @@ public final class AdbConnectionManager {
                     String report = output.toString();
                     main.post(() -> { if (generation == request) { bridgeOutput = report; observer.run(); } });
                 }));
-                update(request, "ADB shell已退出；辅助进程可能到期或启动失败。请查看桥接诊断和设备日志。 ");
-            } catch (java.net.SocketTimeoutException e) { update(request, "ADB连接或授权超时；请检查端口并确认授权弹窗"); }
+                update(request, "车辆辅助进程已退出，请查看桥接诊断");
+            } catch (LocalAdbClient.AuthorizationRequired e) { update(request, "车机不再认可已保存的ADB授权；需要时可在无线ADB设置中手动连接"); }
+            catch (java.net.SocketTimeoutException e) { update(request, "ADB连接超时，请检查车机调试状态及端口"); }
             catch (Exception e) {
                 String message = e.getMessage();
                 update(request, "ADB连接失败：" + e.getClass().getSimpleName() + (message == null ? "" : " · " + message));
             } finally {
                 current.close();
-                main.post(() -> { if (generation == request) { client = null; bridge.clear(); } });
+                main.post(() -> {
+                    if (generation != request) return;
+                    client = null; authorizing = false; sessionAuthenticated = false; bridge.clear();
+                    if (sampleSeen) {
+                        reconnectNeeded = true;
+                        state = "车辆辅助进程已断开，将在前台自动重连"; observer.run();
+                        if (foreground) main.postDelayed(reconnect, 1500);
+                    }
+                });
             }
         });
     }
     public void disconnect() {
         generation++;
+        main.removeCallbacks(reconnect);
+        authorizing = false; reconnectNeeded = false; sessionAuthenticated = false;
         LocalAdbClient previous = client; client = null;
         if (previous != null) previous.close();
         bridge.clear();
@@ -109,6 +150,7 @@ public final class AdbConnectionManager {
         executeFixedCommand(host, port, command, 1024, complete);
     }
     private Runnable executeFixedCommand(String host, int port, String command, int limit, java.util.function.Consumer<String> complete) {
+        if (authorizing) { complete.accept("无线ADB正在连接，请稍候再试"); return () -> { }; }
         if (granting) { complete.accept("ADB操作正在执行，请稍候"); return () -> { }; }
         granting = true;
         LocalAdbClient connection = new LocalAdbClient(context); permissionClient = connection;
@@ -122,14 +164,16 @@ public final class AdbConnectionManager {
         permissions.execute(() -> {
             String result;
             try {
-                connection.connect(host, port, message -> { });
+                connection.connect(host, port, false, message -> { });
+                rememberAuthentication();
                 StringBuilder response = new StringBuilder();
                 connection.shell(command, chunk -> {
                     response.append(chunk);
                     if (response.length() > limit) response.delete(0, response.length() - limit);
                 });
                 result = response.toString().trim();
-            } catch (Exception error) { result = "ADB操作失败：" + error.getClass().getSimpleName(); }
+            } catch (LocalAdbClient.AuthorizationRequired error) { result = "车机未接受ADB密钥，请检查无线ADB连接"; }
+            catch (Exception error) { result = "ADB操作失败：" + error.getClass().getSimpleName(); }
             finally { connection.close(); }
             String output = result;
             main.post(() -> {
