@@ -42,6 +42,10 @@ public class MainActivity extends Activity {
     private LinearLayout clockBlock;
     private ImageView wallpaper;
     private VideoView videoWallpaper;
+    private WallpaperLibrary wallpapers;
+    private int wallpaperGeneration;
+    private final java.util.concurrent.ExecutorService wallpaperWorker = java.util.concurrent.Executors.newSingleThreadExecutor();
+    private java.util.concurrent.Future<?> wallpaperLoad;
     private static final int PICK_VIDEO = 102;
     private static final int INK = 0xff273541;
     private static final String[] CARD_NAMES = {"导航", "音乐", "车辆", "行程", "胎压", "常用应用"};
@@ -53,11 +57,12 @@ public class MainActivity extends Activity {
     private ImageView musicAppIcon;
     private TextView musicTitle;
     private TextView playButton;
-    private TextView nextButton;
+    private TextView previousButton, nextButton;
     private TextView topMusic;
     private boolean musicAuthorizationPending;
     private boolean musicAutoAuthorizationAttempted;
-    private Boolean pendingMusicCommand;
+    private enum MusicCommand { PREVIOUS, PLAY_PAUSE, NEXT }
+    private MusicCommand pendingMusicCommand;
     private int musicCommandGeneration;
     private final android.os.Handler musicHandler = new android.os.Handler(android.os.Looper.getMainLooper());
     private TextView speedLabel;
@@ -70,6 +75,16 @@ public class MainActivity extends Activity {
     private AdbConnectionManager adbConnection;
     private static final String SPLIT_FULL_MUSIC = "split_full_music";
     private EmbeddedAppView embeddedMap, embeddedMusic;
+    private boolean splitOpen;
+    private Intent splitTarget, interruptedSplit;
+    private boolean splitMapSettled;
+    private final android.os.Handler splitHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Runnable releaseStoppedSplit = () -> {
+        if (!splitOpen) return;
+        // If opening the map sent CarDesk off screen, don't launch that same map again on return.
+        interruptedSplit = !splitMapSettled ? splitTarget : null;
+        closeEmbeddedMap(); restoreDesktopOnResume = true;
+    };
     private boolean restoreDesktopOnResume;
     private TextView climateStatus;
     private final android.content.BroadcastReceiver musicUpdates = new android.content.BroadcastReceiver() {
@@ -82,6 +97,7 @@ public class MainActivity extends Activity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         prefs = getSharedPreferences("settings", MODE_PRIVATE);
+        wallpapers = new WallpaperLibrary(prefs);
         musicSession = new MusicSession(this, this::updateMusic);
         vehicleBridge = new VehicleBridge(this::updateVehicleCards);
         adbConnection = new AdbConnectionManager(this, vehicleBridge);
@@ -149,7 +165,7 @@ public class MainActivity extends Activity {
         climateStatus = null;
         java.util.Arrays.fill(tyreReadings, null);
         tripDistance = null; tripElectric = null; tripFuel = null; vehicleDataStatus = null;
-        albumArt = null; musicAppIcon = null; musicTitle = null; playButton = null; nextButton = null;
+        albumArt = null; musicAppIcon = null; musicTitle = null; playButton = null; previousButton = null; nextButton = null;
         // Use a 1200 x 675 design canvas, independent of the phone/car density.
         android.util.DisplayMetrics metrics = getResources().getDisplayMetrics();
         homeScale = Math.min(metrics.widthPixels / 1200f, metrics.heightPixels / 675f);
@@ -159,8 +175,37 @@ public class MainActivity extends Activity {
         wallpaper = new ImageView(this); wallpaper.setScaleType(ImageView.ScaleType.CENTER_CROP);
         root.addView(wallpaper, new FrameLayout.LayoutParams(-1, -1));
         videoWallpaper = new VideoView(this);
-        root.addView(videoWallpaper, new FrameLayout.LayoutParams(-1, -1));
+        root.addView(videoWallpaper, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
         restoreWallpaper();
+        View wallpaperGesture = new View(this);
+        float[] swipeStart = new float[2];
+        boolean[] swipeAllowed = {false};
+        android.view.GestureDetector detector = new android.view.GestureDetector(this, new android.view.GestureDetector.SimpleOnGestureListener() {
+            @Override public boolean onDown(android.view.MotionEvent event) { return true; }
+            @Override public void onLongPress(android.view.MotionEvent event) {
+                if (swipeAllowed[0]) { swipeAllowed[0] = false; showSettings(); }
+            }
+        });
+        wallpaperGesture.setOnTouchListener((view, event) -> {
+            int action = event.getActionMasked();
+            if (action == android.view.MotionEvent.ACTION_DOWN) {
+                swipeStart[0] = event.getX(); swipeStart[1] = event.getY(); swipeAllowed[0] = true;
+            } else if (action == android.view.MotionEvent.ACTION_POINTER_DOWN || action == android.view.MotionEvent.ACTION_CANCEL) {
+                swipeAllowed[0] = false;
+            }
+            detector.onTouchEvent(event);
+            if (action == android.view.MotionEvent.ACTION_UP && swipeAllowed[0]) {
+                swipeAllowed[0] = false;
+                float x = event.getX() - swipeStart[0], y = event.getY() - swipeStart[1];
+                if (Math.abs(x) >= dp(64) && Math.abs(x) >= Math.abs(y) * 1.5f) {
+                    if (wallpapers.move(x < 0 ? 1 : -1)) {
+                        restoreWallpaper(); toast("壁纸 " + (wallpapers.index() + 1) + " / " + wallpapers.size());
+                    } else toast("在壁纸设置中添加图片或视频后即可滑动切换");
+                }
+            }
+            return true;
+        });
+        root.addView(wallpaperGesture, new FrameLayout.LayoutParams(-1, -1));
 
         clockBlock = new LinearLayout(this); clockBlock.setOrientation(LinearLayout.VERTICAL); clockBlock.setGravity(Gravity.CENTER_HORIZONTAL);
         TextClock clock = new TextClock(this); clock.setFormat12Hour("HH:mm"); clock.setFormat24Hour("HH:mm"); clock.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, 72 * homeScale); clock.setTextColor(Color.WHITE); clock.setShadowLayer(dp(4), dp(2), dp(2), 0x80000000);
@@ -186,7 +231,6 @@ public class MainActivity extends Activity {
         scroll.addView(cards); root.addView(scroll, position(-1, 108, Gravity.BOTTOM, 0, 0, 0, prefs.getBoolean("bottom_bar", true) ? 48 : 0));
         for (String name : cardOrder()) if (prefs.getBoolean("card_" + name, true)) cards.addView(makeHomeCard(name));
         if (prefs.getBoolean("bottom_bar", true)) root.addView(makeBottomBar(), position(-1, 48, Gravity.BOTTOM, 0, 0, 0, 0));
-        root.setOnLongClickListener(view -> { showSettings(); return true; });
         setContentView(root);
         buildingHome = false;
         updateMusic();
@@ -523,8 +567,10 @@ public class MainActivity extends Activity {
         albumArt.setOnClickListener(v -> openMusic()); box.addView(albumArt, new LinearLayout.LayoutParams(dp(48), dp(48)));
         LinearLayout content = new LinearLayout(this); content.setOrientation(LinearLayout.VERTICAL); content.setPadding(dp(10), 0, 0, 0);
         LinearLayout controls = new LinearLayout(this); controls.setGravity(Gravity.CENTER_VERTICAL);
-        playButton = text("▶", 23, INK); playButton.setGravity(Gravity.CENTER); playButton.setOnClickListener(v -> controlMusic(false));
-        nextButton = text("▶|", 21, INK); nextButton.setGravity(Gravity.CENTER); nextButton.setContentDescription("下一曲"); nextButton.setOnClickListener(v -> controlMusic(true));
+        previousButton = text("|◀", 18, INK); previousButton.setGravity(Gravity.CENTER); previousButton.setContentDescription("上一曲"); previousButton.setOnClickListener(v -> controlMusic(MusicCommand.PREVIOUS));
+        playButton = text("▶", 23, INK); playButton.setGravity(Gravity.CENTER); playButton.setOnClickListener(v -> controlMusic(MusicCommand.PLAY_PAUSE));
+        nextButton = text("▶|", 18, INK); nextButton.setGravity(Gravity.CENTER); nextButton.setContentDescription("下一曲"); nextButton.setOnClickListener(v -> controlMusic(MusicCommand.NEXT));
+        controls.addView(previousButton, new LinearLayout.LayoutParams(0, dp(38), 1));
         controls.addView(playButton, new LinearLayout.LayoutParams(0, dp(38), 1)); controls.addView(nextButton, new LinearLayout.LayoutParams(0, dp(38), 1));
         LinearLayout selector = new LinearLayout(this); selector.setGravity(Gravity.CENTER); selector.setContentDescription("选择音乐应用"); selector.setOnClickListener(v -> selectMusic());
         musicAppIcon = new ImageView(this); selector.addView(musicAppIcon, new LinearLayout.LayoutParams(dp(22), dp(22)));
@@ -596,17 +642,17 @@ public class MainActivity extends Activity {
         if (name.isEmpty() && controller != null) name = controller.getPackageName();
         return name;
     }
-    private void controlMusic(boolean next) {
+    private void controlMusic(MusicCommand command) {
         int request = ++musicCommandGeneration;
-        pendingMusicCommand = next;
+        pendingMusicCommand = command;
         if (!hasMusicAccess()) { requestMusicAccess(); return; }
         musicSession.start(prefs.getString("music_app", ""));
-        awaitMusicController(next, request, 0);
+        awaitMusicController(command, request, 0);
     }
-    private void awaitMusicController(boolean next, int request, int attempt) {
+    private void awaitMusicController(MusicCommand command, int request, int attempt) {
         if (!active || request != musicCommandGeneration) return;
         if (musicSession.controller() != null) {
-            pendingMusicCommand = null; sendMusicCommand(next, request); return;
+            pendingMusicCommand = null; sendMusicCommand(command, request); return;
         }
         if (attempt >= 8) {
             pendingMusicCommand = null;
@@ -616,19 +662,20 @@ public class MainActivity extends Activity {
         musicHandler.postDelayed(() -> {
             if (!active || request != musicCommandGeneration) return;
             musicSession.start(prefs.getString("music_app", ""));
-            awaitMusicController(next, request, attempt + 1);
+            awaitMusicController(command, request, attempt + 1);
         }, 400);
     }
-    private void sendMusicCommand(boolean next, int request) {
+    private void sendMusicCommand(MusicCommand command, int request) {
         android.media.session.MediaController controller = musicSession.controller();
         if (controller == null) { toast("音乐会话已断开，请重新播放歌曲"); return; }
         android.media.session.PlaybackState state = controller.getPlaybackState();
-        if (state == null) { toast("播放器未提供播放状态，请重新播放歌曲"); return; }
+        if (state == null && command == MusicCommand.PLAY_PAUSE) { toast("播放器未提供播放状态，请重新播放歌曲"); return; }
         String oldTrack = controller.getMetadata() == null ? null : controller.getMetadata().getString(android.media.MediaMetadata.METADATA_KEY_TITLE);
         boolean playing = state != null && state.getState() == android.media.session.PlaybackState.STATE_PLAYING;
-        long action = next ? android.media.session.PlaybackState.ACTION_SKIP_TO_NEXT : playing ? android.media.session.PlaybackState.ACTION_PAUSE : android.media.session.PlaybackState.ACTION_PLAY;
+        long action = playing ? android.media.session.PlaybackState.ACTION_PAUSE : android.media.session.PlaybackState.ACTION_PLAY;
         try {
-            if (next) controller.getTransportControls().skipToNext();
+            if (command == MusicCommand.PREVIOUS) controller.getTransportControls().skipToPrevious();
+            else if (command == MusicCommand.NEXT) controller.getTransportControls().skipToNext();
             else if (state != null && (state.getActions() & action) == 0 && (state.getActions() & android.media.session.PlaybackState.ACTION_PLAY_PAUSE) != 0) {
                 controller.dispatchMediaButtonEvent(new android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE));
                 controller.dispatchMediaButtonEvent(new android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE));
@@ -639,7 +686,9 @@ public class MainActivity extends Activity {
                 if (!active || request != musicCommandGeneration) return;
                 android.media.session.PlaybackState now = controller.getPlaybackState();
                 String track = controller.getMetadata() == null ? null : controller.getMetadata().getString(android.media.MediaMetadata.METADATA_KEY_TITLE);
-                boolean changed = next ? !java.util.Objects.equals(oldTrack, track)
+                boolean restarted = command == MusicCommand.PREVIOUS && state != null && now != null
+                    && state.getPosition() - now.getPosition() >= 2000;
+                boolean changed = command != MusicCommand.PLAY_PAUSE ? restarted || !java.util.Objects.equals(oldTrack, track)
                     : now != null && (now.getState() == android.media.session.PlaybackState.STATE_PLAYING) != playing;
                 if (!changed) toast("播放器未反馈操作结果，请在音乐连接诊断中检查会话");
             }, 2500);
@@ -668,6 +717,7 @@ public class MainActivity extends Activity {
         musicAppIcon.setImageDrawable(icon);
         if (cover == null) albumArt.setImageDrawable(icon); else albumArt.setImageBitmap(cover);
         nextButton.setAlpha(controller != null ? 1f : .45f);
+        previousButton.setAlpha(controller != null ? 1f : .45f);
     }
     private void chooseWallpaper() {
         pickWallpaper(false);
@@ -683,47 +733,67 @@ public class MainActivity extends Activity {
         Uri uri = data.getData();
         try {
             getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            prefs.edit().putString("wallpaper", uri.toString()).putBoolean("video_wallpaper", request == PICK_VIDEO).apply();
+            wallpapers.add(uri.toString(), request == PICK_VIDEO);
             restoreWallpaper();
-        } catch (SecurityException e) { toast("无法保存图片访问权限，请选择其他文件"); }
+        } catch (SecurityException e) { toast("无法保存文件访问权限，请选择其他文件"); }
     }
     private void restoreWallpaper() {
+        if (videoWallpaper == null || wallpaper == null) return;
+        int generation = ++wallpaperGeneration;
+        if (wallpaperLoad != null) wallpaperLoad.cancel(true);
         videoWallpaper.stopPlayback(); videoWallpaper.setVisibility(View.GONE); wallpaper.setImageDrawable(null);
-        String path = prefs.getString("wallpaper", "");
-        if (path.isEmpty()) return;
+        WallpaperLibrary.Entry entry = wallpapers.current();
+        if (entry == null) return;
+        VideoView currentVideo = videoWallpaper;
+        ImageView currentImage = wallpaper;
         try {
-            Uri uri = Uri.parse(path);
-            if (prefs.getBoolean("video_wallpaper", false)) {
-                videoWallpaper.setVisibility(View.VISIBLE);
-                videoWallpaper.setOnPreparedListener(player -> {
+            Uri uri = Uri.parse(entry.uri);
+            if (entry.video) {
+                currentVideo.setVisibility(View.VISIBLE);
+                currentVideo.setOnPreparedListener(player -> {
+                    if (generation != wallpaperGeneration || currentVideo != videoWallpaper) return;
                     player.setLooping(true); player.setVolume(0, 0);
-                    if (active) videoWallpaper.start();
+                    if (active) currentVideo.start();
                 });
-                videoWallpaper.setOnErrorListener((player, what, extra) -> {
-                    videoWallpaper.setVisibility(View.GONE); toast("视频无法播放，请更换视频或恢复默认壁纸"); return true;
+                currentVideo.setOnErrorListener((player, what, extra) -> {
+                    if (generation == wallpaperGeneration && currentVideo == videoWallpaper) {
+                        currentVideo.setVisibility(View.GONE); toast("视频无法播放，请更换视频或恢复默认壁纸");
+                    }
+                    return true;
                 });
-                videoWallpaper.setVideoURI(uri);
+                currentVideo.setVideoURI(uri);
             } else {
-                BitmapFactory.Options options = new BitmapFactory.Options(); options.inJustDecodeBounds = true;
-                try (InputStream input = getContentResolver().openInputStream(uri)) { BitmapFactory.decodeStream(input, null, options); }
                 int width = Math.max(1, getResources().getDisplayMetrics().widthPixels);
                 int height = Math.max(1, getResources().getDisplayMetrics().heightPixels);
-                options.inSampleSize = 1;
-                while (options.outWidth / options.inSampleSize > width * 2 || options.outHeight / options.inSampleSize > height * 2) options.inSampleSize *= 2;
-                options.inJustDecodeBounds = false;
-                try (InputStream input = getContentResolver().openInputStream(uri)) {
-                    Bitmap image = BitmapFactory.decodeStream(input, null, options);
-                    if (image == null) throw new IllegalArgumentException("Unsupported image");
-                    wallpaper.setImageBitmap(image);
-                }
+                wallpaperLoad = wallpaperWorker.submit(() -> {
+                    Bitmap image = null;
+                    try {
+                        BitmapFactory.Options options = new BitmapFactory.Options(); options.inJustDecodeBounds = true;
+                        try (InputStream input = getContentResolver().openInputStream(uri)) { BitmapFactory.decodeStream(input, null, options); }
+                        options.inSampleSize = 1;
+                        while (options.outWidth / options.inSampleSize > width * 2 || options.outHeight / options.inSampleSize > height * 2) options.inSampleSize *= 2;
+                        options.inJustDecodeBounds = false;
+                        try (InputStream input = getContentResolver().openInputStream(uri)) { image = BitmapFactory.decodeStream(input, null, options); }
+                    } catch (Exception error) { android.util.Log.w("CarDeskWallpaper", "Image load failed", error); }
+                    Bitmap result = image;
+                    runOnUiThread(() -> {
+                        if (isDestroyed() || generation != wallpaperGeneration || currentImage != wallpaper) { if (result != null) result.recycle(); return; }
+                        if (result == null) toast("图片壁纸不可用，请重新选择"); else currentImage.setImageBitmap(result);
+                    });
+                });
             }
         } catch (Exception e) { videoWallpaper.setVisibility(View.GONE); toast("壁纸不可用，请重新选择"); }
     }
     @Override protected void onResume() {
         super.onResume(); active = true;
+        splitHandler.removeCallbacks(releaseStoppedSplit);
         adbConnection.foreground(true);
         if (adbConnection.isAuthenticated()) maybeAuthorizeMusic();
-        if (restoreDesktopOnResume) { restoreDesktopOnResume = false; rebuildHome(); }
+        if (restoreDesktopOnResume) {
+            Intent interrupted = interruptedSplit; interruptedSplit = null;
+            rebuildHome();
+            if (interrupted != null) openSplitForMap(interrupted, true);
+        }
         Intent filterIntent = new Intent(MusicNotificationListener.ACTION_CHANGED);
         android.content.IntentFilter filter = new android.content.IntentFilter(filterIntent.getAction());
         if (android.os.Build.VERSION.SDK_INT >= 33) registerReceiver(musicUpdates, filter, android.content.Context.RECEIVER_NOT_EXPORTED);
@@ -744,11 +814,12 @@ public class MainActivity extends Activity {
         speedMonitor.stop();
     }
     @Override protected void onStop() {
-        if (embeddedMap != null) { closeEmbeddedMap(); restoreDesktopOnResume = true; }
+        // Some DiLink rejection dialogs briefly cover the Activity. Don't tear down the other pane immediately.
+        if (splitOpen) splitHandler.postDelayed(releaseStoppedSplit, 1500);
         super.onStop();
     }
-    @Override protected void onDestroy() { closeEmbeddedMap(); adbConnection.close(); speedMonitor.stop(); musicSession.stop(); if (videoWallpaper != null) videoWallpaper.stopPlayback(); super.onDestroy(); }
-    @Override public void onBackPressed() { if (embeddedMap != null) rebuildHome(); else showSettings(); }
+    @Override protected void onDestroy() { wallpaperGeneration++; if (wallpaperLoad != null) wallpaperLoad.cancel(true); wallpaperWorker.shutdownNow(); closeEmbeddedMap(); adbConnection.close(); speedMonitor.stop(); musicSession.stop(); if (videoWallpaper != null) videoWallpaper.stopPlayback(); super.onDestroy(); }
+    @Override public void onBackPressed() { if (splitOpen) rebuildHome(); else showSettings(); }
 
     private void launchComponent(String value) {
         android.content.ComponentName component = android.content.ComponentName.unflattenFromString(value);
@@ -819,9 +890,16 @@ public class MainActivity extends Activity {
         panel.toggle("顶部状态栏", "显示应用提供的时间与音乐信息", "top_bar", true);
         panel.toggle("底部导航栏", "显示应用内的快捷按钮", "bottom_bar", true);
         panel.category("壁纸设置");
-        panel.action("图片壁纸", "从本地选择一张图片", "选择图片", this::chooseWallpaper);
-        panel.action("动态壁纸", "本地视频静音循环播放", "选择视频", () -> pickWallpaper(true));
-        panel.action("默认壁纸", "恢复内置浅色背景", "恢复", () -> { prefs.edit().remove("wallpaper").remove("video_wallpaper").apply(); rebuildHome(); });
+        panel.action("添加图片壁纸", "支持多张；桌面空白处左右滑动切换", "选择图片", this::chooseWallpaper);
+        panel.action("添加动态壁纸", "本地视频静音循环播放；支持添加多个", "选择视频", () -> pickWallpaper(true));
+        panel.action("删除当前壁纸", "仅从列表移除，不删除原文件", "移除", () -> {
+            WallpaperLibrary.Entry removed = wallpapers.removeCurrent();
+            if (removed == null) { toast("内置壁纸不能删除"); return; }
+            try { getContentResolver().releasePersistableUriPermission(Uri.parse(removed.uri), Intent.FLAG_GRANT_READ_URI_PERMISSION); }
+            catch (SecurityException ignored) { }
+            restoreWallpaper(); toast("已移除当前壁纸");
+        });
+        panel.action("默认壁纸", "切回内置壁纸，不删除已添加的壁纸", "切换", () -> { wallpapers.selectDefault(); restoreWallpaper(); });
         panel.category("桌面卡片");
         panel.action("卡片管理", "选择显示的卡片并调整顺序", "管理", this::showCardEditor);
         panel.category("按键设置");
@@ -881,23 +959,16 @@ public class MainActivity extends Activity {
         } catch (PackageManager.NameNotFoundException ignored) { return ""; }
     }
     private void openSplitForMap(Intent intent) {
-        if (!active || embeddedMap != null || isFinishing() || isDestroyed()) return;
+        openSplitForMap(intent, false);
+    }
+    private void openSplitForMap(Intent intent, boolean recover) {
+        if (!active || splitOpen || isFinishing() || isDestroyed()) return;
         if (getResources().getConfiguration().orientation != android.content.res.Configuration.ORIENTATION_LANDSCAPE) {
             toast("请切换到横屏后再打开 3:7 分屏"); return;
         }
-        String compatibilityKey = splitCompatibilityKey(intent);
-        if (!compatibilityKey.isEmpty() && prefs.getBoolean(compatibilityKey, false)) {
-            String pkg = intent.getComponent().getPackageName();
-            AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle("此版本地图不支持辅助显示屏")
-                .setMessage("车机曾明确拒绝将该地图放到右侧。你仍可使用全屏模式，默认地图不会被更改。")
-                .setPositiveButton("全屏打开", (d, i) -> launch(pkg)).setNegativeButton("取消", null);
-            Intent amap = getPackageManager().getLaunchIntentForPackage("com.autonavi.amapauto");
-            if (amap != null && amap.getComponent() != null && !pkg.equals(amap.getComponent().getPackageName())
-                    && !prefs.getBoolean(splitCompatibilityKey(amap), false))
-                dialog.setNeutralButton("用高德分屏", (d, i) -> openSplitForMap(amap));
-            dialog.show(); return;
-        }
         closeEmbeddedMap();
+        splitOpen = true; splitTarget = intent; splitMapSettled = false;
+        wallpaperGeneration++; if (wallpaperLoad != null) wallpaperLoad.cancel(true);
         if (videoWallpaper != null) { videoWallpaper.stopPlayback(); videoWallpaper = null; }
         topMusic = null; climateStatus = null; speedLabel = null;
         java.util.Arrays.fill(tyreReadings, null);
@@ -919,7 +990,8 @@ public class MainActivity extends Activity {
             if (player.isEmpty()) selectMusic(); else launch(player);
         });
         header.addView(fullMusic);
-        android.widget.Button full = splitButton("全屏地图", false); full.setOnClickListener(v -> { rebuildHome(); launch(intent.getComponent().getPackageName()); }); header.addView(full);
+        String[] currentMap = {intent.getComponent().getPackageName()};
+        android.widget.Button full = splitButton("全屏地图", false); full.setOnClickListener(v -> { String pkg = currentMap[0]; rebuildHome(); launch(pkg); }); header.addView(full);
         page.addView(header, new LinearLayout.LayoutParams(-1, -2));
         LinearLayout panes = new LinearLayout(this);
         panes.setPadding(dp(10), dp(10), dp(10), dp(10));
@@ -944,39 +1016,73 @@ public class MainActivity extends Activity {
         TextView musicNote = text("", 13, INK); musicNote.setGravity(Gravity.CENTER); left.addView(musicNote);
         music.addView(left); musicPane.addView(music, new FrameLayout.LayoutParams(-1, -1));
         panes.addView(musicPane, new LinearLayout.LayoutParams(0, -1, 3f));
-        embeddedMap = new EmbeddedAppView(this, intent, adbConnection, adbHost(), adbPort(), "地图", new EmbeddedAppView.Listener() {
-            @Override public void ready() {
-                if (!musicPane.isAttachedToWindow() || embeddedMap == null) return;
+        FrameLayout mapPane = new FrameLayout(this);
+        mapPane.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+        mapPane.setBackground(shape(0xff1c2630, 14)); mapPane.setClipToOutline(true);
+        Runnable mapSettled = () -> {
+                if (!splitOpen || !musicPane.isAttachedToWindow()) return;
+                splitMapSettled = true;
                 musicMode.setEnabled(true);
                 if (prefs.getBoolean(SPLIT_FULL_MUSIC, false)) {
-                    EmbeddedAppView mapView = embeddedMap;
                     musicPane.post(() -> {
-                        if (embeddedMap == mapView && embeddedMusic == null)
-                            openEmbeddedMusic(intent.getComponent().getPackageName(), musicPane, music, musicNote, musicMode);
+                        if (splitOpen && embeddedMusic == null && musicPane.isAttachedToWindow())
+                            openEmbeddedMusic(currentMap[0], musicPane, music, musicNote, musicMode);
                     });
                 }
-            }
-            @Override public void failed(String message, boolean incompatible) {
-                if (incompatible && !compatibilityKey.isEmpty()) prefs.edit().putBoolean(compatibilityKey, true).apply();
-                // Manual music remains available even if this map could not be started.
-                musicMode.setEnabled(true);
-            }
-        });
-        embeddedMap.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
-        embeddedMap.setBackground(shape(0xff1c2630, 14)); embeddedMap.setClipToOutline(true);
-        String mapPackage = intent.getComponent().getPackageName();
+        };
         musicMode.setOnClickListener(v -> {
             if (embeddedMusic != null) {
                 closeEmbeddedMusic(); music.setVisibility(View.VISIBLE); musicNote.setText(""); musicMode.setText("完整音乐");
-            } else openEmbeddedMusic(mapPackage, musicPane, music, musicNote, musicMode);
+            } else openEmbeddedMusic(currentMap[0], musicPane, music, musicNote, musicMode);
         });
         View gap = new View(this); panes.addView(gap, new LinearLayout.LayoutParams(dp(10), -1));
-        panes.addView(embeddedMap, new LinearLayout.LayoutParams(0, -1, 7f));
+        panes.addView(mapPane, new LinearLayout.LayoutParams(0, -1, 7f));
         page.addView(panes, new LinearLayout.LayoutParams(-1, 0, 1f));
         setContentView(page); hideSystemBars(); updateMusic();
+        if (recover) fallbackSplitMap(currentMap[0], mapPane, mapSettled, currentMap, true, "地图启动被中断");
+        else showSplitMap(intent, mapPane, mapSettled, currentMap, true);
+    }
+    private void showSplitMap(Intent target, FrameLayout pane, Runnable settled, String[] currentMap, boolean allowFallback) {
+        String pkg = target.getComponent().getPackageName(), key = splitCompatibilityKey(target);
+        currentMap[0] = pkg;
+        if (!key.isEmpty() && prefs.getBoolean(key, false)) {
+            fallbackSplitMap(pkg, pane, settled, currentMap, allowFallback, "此地图不支持在辅屏显示"); return;
+        }
+        embeddedMap = new EmbeddedAppView(this, target, adbConnection, adbHost(), adbPort(), "地图", new EmbeddedAppView.Listener() {
+            @Override public void ready() {
+                prefs.edit().putString("split_last_working_map", pkg).apply();
+                settled.run();
+            }
+            @Override public void failed(String message, boolean incompatible) {
+                if (incompatible && !key.isEmpty()) prefs.edit().putBoolean(key, true).apply();
+                EmbeddedAppView failed = embeddedMap;
+                pane.post(() -> {
+                    if (!splitOpen || embeddedMap != failed || failed == null || failed.getParent() != pane) return;
+                    embeddedMap = null; failed.close(); pane.removeView(failed);
+                    fallbackSplitMap(pkg, pane, settled, currentMap, allowFallback, message);
+                });
+            }
+        });
+        pane.addView(embeddedMap, new FrameLayout.LayoutParams(-1, -1));
+    }
+    private void fallbackSplitMap(String failed, FrameLayout pane, Runnable settled, String[] currentMap, boolean allowFallback, String message) {
+        if (allowFallback) {
+            String last = prefs.getString("split_last_working_map", "");
+            for (String candidate : new String[]{last, "com.autonavi.amapauto"}) {
+                if (candidate.isEmpty() || failed.equals(candidate) || candidate.equals(selectedMusicPackage())) continue;
+                Intent fallback = getPackageManager().getLaunchIntentForPackage(candidate);
+                if (fallback == null || fallback.getComponent() == null || prefs.getBoolean(splitCompatibilityKey(fallback), false)) continue;
+                toast("地图无法在分屏中显示，尝试恢复兼容地图");
+                showSplitMap(fallback, pane, settled, currentMap, false); return;
+            }
+        }
+        TextView note = text(message + "\n分屏已保留，可使用顶部「全屏地图」", 16, Color.WHITE);
+        note.setGravity(Gravity.CENTER); note.setPadding(dp(20), dp(16), dp(20), dp(16));
+        pane.addView(note, new FrameLayout.LayoutParams(-1, -1));
+        settled.run();
     }
     private void openEmbeddedMusic(String mapPackage, FrameLayout pane, View card, TextView note, android.widget.Button mode) {
-        if (!pane.isAttachedToWindow() || embeddedMap == null || embeddedMusic != null) return;
+        if (!pane.isAttachedToWindow() || !splitOpen || embeddedMusic != null) return;
         String player = selectedMusicPackage();
         Intent target = player.isEmpty() ? null : getPackageManager().getLaunchIntentForPackage(player);
         if (target == null || target.getComponent() == null) {
@@ -1012,6 +1118,8 @@ public class MainActivity extends Activity {
         if (old.getParent() instanceof android.view.ViewGroup) ((android.view.ViewGroup) old.getParent()).removeView(old);
     }
     private void closeEmbeddedMap() {
+        splitHandler.removeCallbacks(releaseStoppedSplit);
+        splitOpen = false; splitTarget = null; splitMapSettled = false;
         closeEmbeddedMusic();
         if (embeddedMap == null) return;
         EmbeddedAppView old = embeddedMap; embeddedMap = null; old.close();
