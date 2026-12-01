@@ -8,6 +8,8 @@
     <uses-permission android:name="android.permission.BYDAUTO_INSTRUMENT_COMMON" />
     <uses-permission android:name="android.permission.BYDAUTO_INSTRUMENT_GET" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-feature android:name="android.hardware.location.gps" android:required="false" />
     <queries>
@@ -29,6 +31,7 @@
         </intent>
     </queries>
     <application android:allowBackup="false" android:label="CarDesk" android:supportsRtl="true" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:usesCleartextTraffic="false">
+        <activity android:name=".FileTransferActivity" android:exported="false" />
         <service android:name=".NavigationAccessibilityService" android:exported="true"
             android:label="CarDesk 导航按键" android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
             <intent-filter>

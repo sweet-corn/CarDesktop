@@ -48,7 +48,10 @@ public class MainActivity extends Activity {
     private java.util.concurrent.Future<?> wallpaperLoad;
     private static final int PICK_VIDEO = 102;
     private static final int INK = 0xff273541;
-    private static final String[] CARD_NAMES = {"导航", "音乐", "车辆", "行程", "胎压", "常用应用"};
+    private static final String[] CARD_NAMES = {"导航", "音乐", "车辆", "常用应用", "行程", "胎压", "全部应用"};
+    private static final String DEFAULT_CARD_ORDER = "导航,音乐,车辆,常用应用,行程,胎压,全部应用";
+    private static final int FAVORITE_LIMIT = 4;
+    private static final int ACCENT = 0xff245eaa;
     private boolean active;
     private boolean buildingHome;
     private float homeScale = 1f;
@@ -139,6 +142,14 @@ public class MainActivity extends Activity {
     private GradientDrawable shape(int color, int radius) {
         GradientDrawable d = new GradientDrawable(); d.setColor(color); d.setCornerRadius(dp(radius)); return d;
     }
+    private void widgetSurface(View card, int width) {
+        GradientDrawable glass = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+            new int[]{0xfaffffff, 0xe5e9f1fb});
+        glass.setCornerRadius(dp(20)); glass.setStroke(Math.max(1, dp(1)), 0xeaffffff);
+        card.setBackground(glass); card.setElevation(dp(2));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(width), dp(94));
+        params.setMargins(dp(4), 0, dp(4), 0); card.setLayoutParams(params);
+    }
     private TextView text(String value, int size, int color) {
         TextView t = new TextView(this); t.setText(value);
         if (buildingHome) t.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, size * homeScale * getResources().getConfiguration().fontScale);
@@ -227,10 +238,10 @@ public class MainActivity extends Activity {
         if (prefs.getBoolean("show_speed", true)) root.addView(speedLabel, position(220, 140, Gravity.TOP | Gravity.START, 24, 80, 0, 0));
 
         HorizontalScrollView scroll = new HorizontalScrollView(this); scroll.setHorizontalScrollBarEnabled(false);
-        LinearLayout cards = new LinearLayout(this); cards.setPadding(dp(2), dp(8), dp(2), dp(8)); cards.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout cards = new LinearLayout(this); cards.setPadding(dp(8), dp(7), dp(8), dp(7)); cards.setGravity(Gravity.CENTER_VERTICAL);
         scroll.addView(cards); root.addView(scroll, position(-1, 108, Gravity.BOTTOM, 0, 0, 0, prefs.getBoolean("bottom_bar", true) ? 48 : 0));
         for (String name : cardOrder()) if (prefs.getBoolean("card_" + name, true)) cards.addView(makeHomeCard(name));
-        if (prefs.getBoolean("bottom_bar", true)) root.addView(makeBottomBar(), position(-1, 48, Gravity.BOTTOM, 0, 0, 0, 0));
+        if (prefs.getBoolean("bottom_bar", true)) root.addView(makeBottomBar(), position(-1, 44, Gravity.BOTTOM, 8, 0, 8, 3));
         setContentView(root);
         buildingHome = false;
         updateMusic();
@@ -239,7 +250,21 @@ public class MainActivity extends Activity {
 
     private List<String> cardOrder() {
         List<String> result = new ArrayList<>();
-        for (String name : prefs.getString("card_order", "导航,音乐,车辆,行程,胎压,常用应用").split(","))
+        boolean hasSavedOrder = prefs.contains("card_order");
+        String saved = prefs.getString("card_order", DEFAULT_CARD_ORDER);
+        // Older layouts used 常用应用 for the all-apps button, not the new favorites widget.
+        if (!prefs.getBoolean("favorite_card_migrated", false)) {
+            List<String> order = new ArrayList<>(java.util.Arrays.asList(saved.split(",")));
+            if (hasSavedOrder) {
+                order.remove("常用应用"); order.remove("全部应用"); order.add("全部应用");
+                order.add(Math.min(3, order.size()), "常用应用");
+            }
+            SharedPreferences.Editor edit = prefs.edit().putBoolean("favorite_card_migrated", true)
+                .putString("card_order", android.text.TextUtils.join(",", order));
+            if (prefs.contains("card_常用应用")) edit.putBoolean("card_全部应用", prefs.getBoolean("card_常用应用", true)).remove("card_常用应用");
+            edit.apply(); saved = prefs.getString("card_order", "");
+        }
+        for (String name : saved.split(","))
             for (String valid : CARD_NAMES) if (valid.equals(name) && !result.contains(name)) result.add(name);
         for (String name : CARD_NAMES) if (!result.contains(name)) result.add(name);
         return result;
@@ -252,34 +277,38 @@ public class MainActivity extends Activity {
             case "车辆": return card("vehicle", "车辆", "车控尚未连接", () -> toast("车机接口尚未接入"));
             case "行程": return tripCard();
             case "胎压": return tyreCard();
-            default: return card("▦", "常用应用", "打开应用列表", () -> showApps("全部应用"));
+            case "常用应用": return favoriteCard();
+            default: return allAppsCard();
         }
     }
 
     private LinearLayout dataCard(int width) {
         LinearLayout box = new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(12), dp(7), dp(12), dp(7)); box.setBackground(shape(0xbbeef3f7, 8));
-        LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(dp(width), dp(90)); layout.setMargins(dp(4), 0, dp(4), 0); box.setLayoutParams(layout);
+        box.setPadding(dp(12), dp(7), dp(12), dp(7)); widgetSurface(box, width);
         box.setOnClickListener(v -> showVehicleBridge());
         box.setOnLongClickListener(v -> { showCardEditor(); return true; }); return box;
     }
     private View tyreCard() {
-        LinearLayout box = dataCard(190);
-        TextView title = text("四轮胎压 · kPa", 12, INK); box.addView(title);
-        String[] positions = {"左前", "右前", "左后", "右后"};
-        for (int row = 0; row < 2; row++) {
-            LinearLayout line = new LinearLayout(this); line.setGravity(Gravity.CENTER_VERTICAL);
-            for (int col = 0; col < 2; col++) {
-                int i = row * 2 + col;
-                TextView label = text(positions[i] + "  --", 14, INK); label.setGravity(Gravity.CENTER_VERTICAL);
-                tyreReadings[i] = label; line.addView(label, new LinearLayout.LayoutParams(0, -1, 1));
+        LinearLayout box = dataCard(150); box.setOrientation(LinearLayout.HORIZONTAL); box.setGravity(Gravity.CENTER);
+        box.setContentDescription("四轮胎压，单位千帕，点击查看诊断");
+        for (int side = 0; side < 2; side++) {
+            if (side == 1) {
+                ImageView car = new ImageView(this); car.setImageDrawable(new CarTopDrawable());
+                car.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+                box.addView(car, new LinearLayout.LayoutParams(dp(37), dp(70)));
             }
-            box.addView(line, new LinearLayout.LayoutParams(-1, 0, 1));
+            LinearLayout column = new LinearLayout(this); column.setOrientation(LinearLayout.VERTICAL);
+            for (int axle = 0; axle < 2; axle++) {
+                TextView value = text("--", 16, ACCENT); value.setGravity(Gravity.CENTER); value.setTypeface(null, Typeface.BOLD);
+                value.setSingleLine(true); tyreReadings[axle * 2 + side] = value;
+                column.addView(value, new LinearLayout.LayoutParams(-1, 0, 1));
+            }
+            box.addView(column, new LinearLayout.LayoutParams(0, dp(70), 1));
         }
         return box;
     }
     private View tripCard() {
-        LinearLayout box = dataCard(240);
+        LinearLayout box = dataCard(176);
         tripDistance = text("本次里程  -- km", 13, INK); box.addView(tripDistance);
         tripElectric = text("最近电耗  -- kWh/100km", 13, INK); box.addView(tripElectric);
         tripFuel = text("最近油耗  -- L/100km", 13, INK); box.addView(tripFuel);
@@ -289,7 +318,11 @@ public class MainActivity extends Activity {
     private void updateVehicleCards() {
         org.json.JSONObject data = vehicleBridge.data();
         String[] positions = {"左前", "右前", "左后", "右后"};
-        for (int i = 0; i < 4; i++) if (tyreReadings[i] != null) tyreReadings[i].setText(positions[i] + "  " + VehicleCards.pressure(data, i + 1));
+        for (int i = 0; i < 4; i++) if (tyreReadings[i] != null) {
+            String value = VehicleCards.pressure(data, i + 1);
+            tyreReadings[i].setText(value);
+            tyreReadings[i].setContentDescription(positions[i] + ("--".equals(value) ? "胎压暂无数据" : "胎压 " + value + " 千帕"));
+        }
         String distance = VehicleCards.number(data, "trip_distance_raw", 0, 10000);
         String electric = VehicleCards.number(data, "electric_recent_raw", -99.9, 99.9);
         String fuel = VehicleCards.number(data, "fuel_recent_raw", 0, 51.1);
@@ -304,9 +337,7 @@ public class MainActivity extends Activity {
 
     private View navigationCard() {
         LinearLayout group = new LinearLayout(this); group.setGravity(Gravity.CENTER);
-        group.setBackground(shape(0xbbeef3f7, 8));
-        int width = dp(215);
-        LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(width, dp(90)); layout.setMargins(dp(4), 0, dp(4), 0); group.setLayoutParams(layout);
+        widgetSurface(group, 176);
         String[] icons = {"⌕", "⌂", "P"}; String[] labels = {"搜索", "回家", "停车场"};
         for (int i = 0; i < labels.length; i++) {
             LinearLayout item = new LinearLayout(this); item.setOrientation(LinearLayout.VERTICAL); item.setGravity(Gravity.CENTER);
@@ -320,7 +351,7 @@ public class MainActivity extends Activity {
             item.setOnLongClickListener(v -> { selectNavigation(); return true; });
             group.addView(item, new LinearLayout.LayoutParams(0, -1, 1));
         }
-        TextView split = text("3:7", 14, INK); split.setGravity(Gravity.CENTER);
+        TextView split = text("3:7", 14, ACCENT); split.setGravity(Gravity.CENTER);
         split.setContentDescription("打开导航和音乐 3 比 7 分屏"); split.setOnClickListener(v -> openCustomSplit());
         group.addView(split, new LinearLayout.LayoutParams(0, -1, 1));
         group.setOnLongClickListener(v -> { selectNavigation(); return true; });
@@ -328,7 +359,9 @@ public class MainActivity extends Activity {
     }
 
     private View makeBottomBar() {
-        LinearLayout bar = new LinearLayout(this); bar.setGravity(Gravity.CENTER_VERTICAL); bar.setBackgroundColor(0x99e2eaf0);
+        LinearLayout bar = new LinearLayout(this); bar.setGravity(Gravity.CENTER_VERTICAL);
+        GradientDrawable dock = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{0xeef7fbff, 0xdde6eef9});
+        dock.setCornerRadius(dp(20)); dock.setStroke(Math.max(1, dp(1)), 0xccffffff); bar.setBackground(dock);
         LinearLayout system = new LinearLayout(this); system.setGravity(Gravity.CENTER_VERTICAL);
         String[] systemNames = {"返回", "主页", "多任务", "应用"};
         for (String name : systemNames) {
@@ -504,10 +537,8 @@ public class MainActivity extends Activity {
     }
 
     private View card(String icon, String title, String subtitle, Runnable action) {
-        LinearLayout box = new LinearLayout(this); box.setGravity(Gravity.CENTER_VERTICAL); box.setPadding(dp(20), 0, dp(16), 0);
-        box.setBackground(shape(0xbbeef3f7, 8));
-        int width = dp(190);
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(width, dp(90)); params.setMargins(dp(4), 0, dp(4), 0); box.setLayoutParams(params);
+        LinearLayout box = new LinearLayout(this); box.setGravity(Gravity.CENTER_VERTICAL); box.setPadding(dp(10), 0, dp(8), 0);
+        widgetSurface(box, 124);
         if ("vehicle".equals(icon)) {
             ImageView symbol = new ImageView(this); symbol.setImageDrawable(new CarIconDrawable());
             symbol.setPadding(dp(8), dp(8), dp(8), dp(8)); symbol.setContentDescription("车辆");
@@ -516,12 +547,100 @@ public class MainActivity extends Activity {
             TextView symbol = text(icon, 28, INK); symbol.setGravity(Gravity.CENTER);
             box.addView(symbol, new LinearLayout.LayoutParams(dp(44), dp(44)));
         }
-        LinearLayout labels = new LinearLayout(this); labels.setOrientation(LinearLayout.VERTICAL); labels.setPadding(dp(12), 0, 0, 0);
+        LinearLayout labels = new LinearLayout(this); labels.setOrientation(LinearLayout.VERTICAL); labels.setPadding(dp(4), 0, 0, 0);
         TextView heading = text(title, 16, INK); heading.setTypeface(null, Typeface.BOLD);
         TextView detail = text(subtitle, 11, 0xff526472); detail.setSingleLine(true); detail.setEllipsize(android.text.TextUtils.TruncateAt.END);
         labels.addView(heading); labels.addView(detail); box.addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
         box.setContentDescription(title + "，" + subtitle); box.setOnClickListener(v -> action.run());
         box.setOnLongClickListener(v -> { showCardEditor(); return true; }); return box;
+    }
+
+    private View allAppsCard() {
+        LinearLayout box = new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL); box.setGravity(Gravity.CENTER);
+        widgetSurface(box, 62);
+        ImageView icon = new ImageView(this); icon.setImageDrawable(new NavIconDrawable("应用"));
+        box.addView(icon, new LinearLayout.LayoutParams(dp(24), dp(24)));
+        TextView caption = text("应用", 11, INK); caption.setPadding(0, dp(4), 0, 0); box.addView(caption);
+        box.setContentDescription("打开全部应用"); box.setOnClickListener(v -> showApps("全部应用"));
+        box.setOnLongClickListener(v -> { showCardEditor(); return true; });
+        return box;
+    }
+
+    private List<String> favoriteApps() {
+        List<String> entries = new ArrayList<>();
+        for (String value : prefs.getString("favorite_apps", "").split("\\n")) {
+            if (entries.size() == FAVORITE_LIMIT) break;
+            if (!entries.contains(value) && android.content.ComponentName.unflattenFromString(value) != null) entries.add(value);
+        }
+        return entries;
+    }
+
+    private void saveFavorites(List<String> entries) {
+        prefs.edit().putString("favorite_apps", android.text.TextUtils.join("\n", entries)).apply();
+        rebuildHome();
+    }
+
+    private View favoriteCard() {
+        LinearLayout box = new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL); box.setGravity(Gravity.CENTER_VERTICAL);
+        box.setPadding(dp(8), dp(5), dp(8), dp(5)); widgetSurface(box, 174);
+        List<String> favorites = favoriteApps();
+        TextView title = text("常用应用", 11, INK); title.setPadding(dp(4), 0, 0, dp(5));
+        title.setOnClickListener(v -> chooseFavorite(null)); box.addView(title);
+        LinearLayout row = new LinearLayout(this); row.setGravity(Gravity.CENTER_VERTICAL); box.addView(row, new LinearLayout.LayoutParams(-1, dp(39)));
+        for (String value : favorites) {
+            android.content.ComponentName component = android.content.ComponentName.unflattenFromString(value);
+            Drawable icon = null; String label = component.getPackageName();
+            try {
+                android.content.pm.ActivityInfo info = getPackageManager().getActivityInfo(component, 0);
+                icon = info.loadIcon(getPackageManager()); label = info.loadLabel(getPackageManager()).toString();
+            } catch (PackageManager.NameNotFoundException ignored) { }
+            ImageView shortcut = new ImageView(this); shortcut.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            shortcut.setPadding(dp(4), dp(4), dp(4), dp(4));
+            shortcut.setImageDrawable(icon != null ? icon : getDrawable(android.R.drawable.sym_def_app_icon));
+            shortcut.setContentDescription(label); shortcut.setOnClickListener(v -> launchComponent(value));
+            shortcut.setOnLongClickListener(v -> { editFavorite(value); return true; });
+            row.addView(shortcut, new LinearLayout.LayoutParams(0, -1, 1));
+        }
+        if (favorites.size() < FAVORITE_LIMIT) {
+            TextView add = text(favorites.isEmpty() ? "＋  添加应用" : "＋", favorites.isEmpty() ? 13 : 20, ACCENT);
+            add.setGravity(Gravity.CENTER); add.setBackground(shape(0xffe1edff, 12)); add.setContentDescription("添加常用应用");
+            add.setOnClickListener(v -> chooseFavorite(null)); add.setOnLongClickListener(v -> { chooseFavorite(null); return true; });
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(favorites.isEmpty() ? -1 : 0, -1, favorites.isEmpty() ? 0 : 1);
+            row.addView(add, p);
+        }
+        box.setOnLongClickListener(v -> { chooseFavorite(null); return true; });
+        title.setOnLongClickListener(v -> { chooseFavorite(null); return true; });
+        return box;
+    }
+
+    private void editFavorite(String value) {
+        new AlertDialog.Builder(this).setTitle("管理快捷图标")
+            .setItems(new String[]{"替换应用", "移除图标"}, (dialog, which) -> {
+                if (which == 0) chooseFavorite(value);
+                else { List<String> entries = favoriteApps(); entries.remove(value); saveFavorites(entries); }
+            }).setNegativeButton("取消", null).show();
+    }
+
+    private void chooseFavorite(String replace) {
+        List<String> current = favoriteApps();
+        if (replace == null && current.size() >= FAVORITE_LIMIT) { toast("已放满，请长按图标替换或移除"); return; }
+        List<ChoicePanel.Item> choices = new ArrayList<>();
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (ResolveInfo app : launchableApps()) {
+            if (getPackageName().equals(app.activityInfo.packageName)) continue;
+            String value = new android.content.ComponentName(app.activityInfo.packageName, app.activityInfo.name).flattenToString();
+            if (current.contains(value) || !seen.add(value)) continue;
+            choices.add(new ChoicePanel.Item(app.loadLabel(getPackageManager()).toString(), "", app.loadIcon(getPackageManager()), false, () -> {
+                List<String> entries = favoriteApps();
+                if (entries.contains(value)) return;
+                int slot = entries.indexOf(replace);
+                if (slot >= 0) entries.set(slot, value);
+                else if (entries.size() < FAVORITE_LIMIT) entries.add(value);
+                else return;
+                saveFavorites(entries);
+            }));
+        }
+        ChoicePanel.show(this, "选择常用应用", "最多添加四个图标；点击启动，长按替换或移除。", choices);
     }
 
     private List<ResolveInfo> launchableApps() {
@@ -559,9 +678,7 @@ public class MainActivity extends Activity {
 
     private View musicCard() {
         LinearLayout box = new LinearLayout(this); box.setGravity(Gravity.CENTER_VERTICAL); box.setPadding(dp(16), dp(8), dp(12), dp(8));
-        box.setBackground(shape(0xbbeef3f7, 8));
-        int width = dp(235);
-        LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(width, dp(90)); layout.setMargins(dp(4), 0, dp(4), 0); box.setLayoutParams(layout);
+        widgetSurface(box, 225);
         albumArt = new ImageView(this); albumArt.setScaleType(ImageView.ScaleType.CENTER_CROP); albumArt.setContentDescription("打开音乐应用");
         albumArt.setBackground(shape(0x33587896, 8)); albumArt.setClipToOutline(true);
         albumArt.setOnClickListener(v -> openMusic()); box.addView(albumArt, new LinearLayout.LayoutParams(dp(48), dp(48)));
@@ -914,6 +1031,9 @@ public class MainActivity extends Activity {
             .setMessage("通知使用权：" + (hasMusicAccess() ? "已开启" : "未开启") + "\n" + musicSession.diagnostics())
             .setPositiveButton("关闭", null).show());
         panel.category("系统设置");
+        panel.action("文件互传", "同一 Wi-Fi，手机浏览器扫码上传到车机", "打开", () -> {
+            panel.dismiss(); startActivity(new Intent(this, FileTransferActivity.class));
+        });
         panel.toggle("启动时自动连接ADB", "自动尝试本机调试，首次在系统弹窗始终允许", "adb_auto", true);
         panel.action("无线ADB连接", "本机TCP调试连接、密钥授权与辅助进程", "连接", this::showAdbConnection);
         panel.action("车辆只读桥接", "查看辅助进程连接与车辆接口原始数据", "查看", this::showVehicleBridge);
