@@ -28,10 +28,12 @@ public final class AdbConnectionManager {
     private void rememberAuthentication() { context.getSharedPreferences("adb_identity", Context.MODE_PRIVATE).edit().putBoolean("authenticated", true).apply(); }
     private String host;
     private int port;
+    private int retryCount;
+    private static final int[] RETRY_DELAY_MS = {1000, 2000, 4000, 8000, 15000};
     private final Runnable reconnect = () -> {
         if (foreground && reconnectNeeded && client == null) {
             reconnectNeeded = false;
-            connect(host, port, false);
+            startConnection(host, port, false);
         }
     };
     public String diagnostics() { return state + "\n\n辅助进程输出：\n" + bridgeOutput; }
@@ -43,7 +45,7 @@ public final class AdbConnectionManager {
     void foreground(boolean value) {
         foreground = value;
         main.removeCallbacks(reconnect);
-        if (value && reconnectNeeded) main.post(reconnect);
+        if (value && reconnectNeeded) { retryCount = 0; main.post(reconnect); }
     }
     public void observe(Runnable callback) { observer = callback == null ? () -> { } : callback; }
     private void update(int request, String message) {
@@ -53,6 +55,10 @@ public final class AdbConnectionManager {
     public void connect(String host, int port) { connect(host, port, true); }
     private void connect(String host, int port, boolean allowPrompt) {
         disconnect();
+        retryCount = 0;
+        startConnection(host, port, allowPrompt);
+    }
+    private void startConnection(String host, int port, boolean allowPrompt) {
         if (port < 1 || port > 65535) { state = "端口必须为 1–65535"; observer.run(); return; }
         int request = ++generation;
         sampleSeen = false;
@@ -62,11 +68,13 @@ public final class AdbConnectionManager {
         LocalAdbClient current = new LocalAdbClient(context); client = current;
         state = "正在准备ADB连接…"; observer.run();
         worker.execute(() -> {
+            boolean authorized = false, authDenied = false;
             try {
                 current.connect(host, port, allowPrompt, message -> update(request, message));
+                authorized = true;
                 rememberAuthentication();
                 main.post(() -> {
-                    if (generation != request) return;
+            if (generation != request) return;
                     authorizing = false;
                     sessionAuthenticated = true;
                     state = "ADB已认证，正在启动只读辅助进程…";
@@ -77,16 +85,19 @@ public final class AdbConnectionManager {
                     state = "ADB已认证，但尚未收到车辆快照；请检查桥接诊断";
                     observer.run();
                 }, 8000);
+                main.postDelayed(() -> {
+                    if (generation == request && client == current && !sampleSeen) current.close();
+                }, 18000);
                 StringBuilder output = new StringBuilder();
                 LineBuffer lines = new LineBuffer();
-                current.shell(VehicleBridge.startCommand("stream"), chunk -> lines.append(chunk, line -> {
+                current.shell(VehicleBridge.startCommand("stream"), 12000, chunk -> lines.append(chunk, line -> {
                     if (line.startsWith(VehicleBridgeMain.SNAPSHOT_PREFIX)) {
                         try {
                             JSONObject sample = new JSONObject(line.substring(VehicleBridgeMain.SNAPSHOT_PREFIX.length()));
                             if (sample.optInt("protocol") == VehicleBridge.PROTOCOL) main.post(() -> {
                                 if (generation != request) return;
                                 bridge.receive(sample);
-                                if (!sampleSeen) { sampleSeen = true; state = "ADB已认证，已收到车辆快照；各接口状态见诊断"; observer.run(); }
+                                if (!sampleSeen) { sampleSeen = true; retryCount = 0; state = "ADB已认证，已收到车辆快照；各接口状态见诊断"; observer.run(); }
                             });
                             return;
                         } catch (org.json.JSONException ignored) { line = "BRIDGE_INVALID_SNAPSHOT"; }
@@ -97,20 +108,21 @@ public final class AdbConnectionManager {
                     main.post(() -> { if (generation == request) { bridgeOutput = report; observer.run(); } });
                 }));
                 update(request, "车辆辅助进程已退出，请查看桥接诊断");
-            } catch (LocalAdbClient.AuthorizationRequired e) { update(request, "车机不再认可已保存的ADB授权；需要时可在无线ADB设置中手动连接"); }
+            } catch (LocalAdbClient.AuthorizationRequired e) { authDenied = true; update(request, "车机不认可当前ADB密钥；请在无线ADB设置中手动连接并确认一次"); }
             catch (java.net.SocketTimeoutException e) { update(request, "ADB连接超时，请检查车机调试状态及端口"); }
             catch (Exception e) {
                 String message = e.getMessage();
                 update(request, "ADB连接失败：" + e.getClass().getSimpleName() + (message == null ? "" : " · " + message));
             } finally {
                 current.close();
+                boolean mayRetry = !authDenied && (authorized || trustedBefore());
                 main.post(() -> {
                     if (generation != request) return;
                     client = null; authorizing = false; sessionAuthenticated = false; bridge.clear();
-                    if (sampleSeen) {
-                        reconnectNeeded = true;
-                        state = "车辆辅助进程已断开，将在前台自动重连"; observer.run();
-                        if (foreground) main.postDelayed(reconnect, 1500);
+                    if (mayRetry && retryCount < RETRY_DELAY_MS.length) {
+                        int delay = RETRY_DELAY_MS[retryCount++]; reconnectNeeded = true;
+                        state += " · 将静默重试（" + retryCount + "/" + RETRY_DELAY_MS.length + "）"; observer.run();
+                        if (foreground) main.postDelayed(reconnect, delay);
                     }
                 });
             }

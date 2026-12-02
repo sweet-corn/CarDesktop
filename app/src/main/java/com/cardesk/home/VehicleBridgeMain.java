@@ -102,19 +102,30 @@ public final class VehicleBridgeMain {
     private JSONObject control(String command) throws Exception {
         JSONObject result = new JSONObject();
         // Closed command vocabulary: no arbitrary reflection from IPC input.
-        String[] parts = command.split(":");
         try {
+            if (!VehicleBridge.isClimateCommand(command)) throw new IllegalArgumentException("不支持的空调操作");
             Class<?> type = Class.forName("android.hardware.bydauto.ac.BYDAutoAcDevice");
             Object device = type.getMethod("getInstance", Context.class).invoke(null, context);
             int code;
-            if (parts.length == 2 && "power".equals(parts[0]) && ("0".equals(parts[1]) || "1".equals(parts[1]))) {
-                code = ((Number) type.getMethod("1".equals(parts[1]) ? "start" : "stop", int.class).invoke(device, 0)).intValue();
-            } else if (parts.length == 2 && "wind".equals(parts[0])) {
-                int level = Integer.parseInt(parts[1]); if (level < 1 || level > 7) throw new IllegalArgumentException("风量范围1–7");
-                code = ((Number) type.getMethod("setAcWindLevel", int.class, int.class).invoke(device, 0, level)).intValue();
-            } else throw new IllegalArgumentException("不支持的命令");
+            int power = ((Number) type.getMethod("getAcStartState").invoke(device)).intValue();
+            if ("power:toggle".equals(command)) {
+                code = ((Number) type.getMethod(ClimateValues.toggle(power) == 1 ? "start" : "stop", int.class).invoke(device, 0)).intValue();
+            } else if ("cycle:toggle".equals(command)) {
+                ClimateValues.requireOn(power);
+                int current = ((Number) type.getMethod("getAcCycleMode").invoke(device)).intValue();
+                code = ((Number) type.getMethod("setAcCycleMode", int.class, int.class).invoke(device, 0, ClimateValues.toggle(current))).intValue();
+            } else {
+                ClimateValues.requireOn(power);
+                // The reference writer uses Celsius (1); don't pass Fahrenheit numbers to that contract.
+                int unit = ((Number) type.getMethod("getTemperatureUnit").invoke(device)).intValue();
+                int zone = command.charAt(5) - '0';
+                int current = ((Number) type.getMethod("getTemprature", int.class).invoke(device, zone)).intValue();
+                int target = ClimateValues.celsiusStep(unit, current, command.endsWith("+") ? 1 : -1);
+                code = ((Number) type.getMethod("setAcTemperature", int.class, int.class, int.class, int.class)
+                    .invoke(device, zone, target, 0, 1)).intValue();
+            }
             result.put("code", code); result.put("accepted", code == 0);
-        } catch (Exception error) {
+        } catch (Exception | LinkageError error) {
             Throwable cause = error.getCause() == null ? error : error.getCause();
             result.put("accepted", false); result.put("error", describe(cause));
         }

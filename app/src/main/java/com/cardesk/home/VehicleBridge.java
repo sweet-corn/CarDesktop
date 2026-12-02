@@ -19,7 +19,7 @@ final class VehicleBridge {
 
     void foreground(boolean value) {
         foreground = value;
-        if (!value) clear(); else updated.run();
+        updated.run();
     }
     void clear() {
         main.removeCallbacks(expire);
@@ -28,15 +28,15 @@ final class VehicleBridge {
     }
     void receive(JSONObject snapshot) {
         long age = age(snapshot);
-        if (!foreground || snapshot.optInt("protocol") != PROTOCOL || age < 0 || age >= MAX_AGE_MS) return;
+        if (snapshot.optInt("protocol") != PROTOCOL || age < 0 || age >= MAX_AGE_MS) return;
         latest = snapshot;
         main.removeCallbacks(expire);
         main.postDelayed(expire, MAX_AGE_MS - age);
-        updated.run();
+        if (foreground) updated.run();
     }
     JSONObject data() {
         long age = latest == null ? -1 : age(latest);
-        return age >= 0 && age < MAX_AGE_MS ? latest : null;
+        return foreground && age >= 0 && age < MAX_AGE_MS ? latest : null;
     }
     String diagnostics() {
         JSONObject data = data();
@@ -48,7 +48,7 @@ final class VehicleBridge {
         return elapsed < 0 ? Long.MAX_VALUE : SystemClock.elapsedRealtime() - elapsed;
     }
 
-    static boolean isClimateCommand(String command) { return command != null && command.matches("power:[01]|wind:[1-7]"); }
+    static boolean isClimateCommand(String command) { return command != null && command.matches("power:toggle|cycle:toggle|temp:[12]:[+-]"); }
     static String startCommand(String command) {
         if (!"stream".equals(command) && !isClimateCommand(command)) throw new IllegalArgumentException("Unsupported command");
         return "apk=$(pm path com.cardesk.home | head -n 1 | cut -d: -f2-); "

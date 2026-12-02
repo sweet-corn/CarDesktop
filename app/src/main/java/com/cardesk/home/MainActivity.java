@@ -48,9 +48,11 @@ public class MainActivity extends Activity {
     private java.util.concurrent.Future<?> wallpaperLoad;
     private static final int PICK_VIDEO = 102;
     private static final int INK = 0xff273541;
-    private static final String[] CARD_NAMES = {"导航", "音乐", "车辆", "常用应用", "行程", "胎压", "全部应用"};
-    private static final String DEFAULT_CARD_ORDER = "导航,音乐,车辆,常用应用,行程,胎压,全部应用";
-    private static final int FAVORITE_LIMIT = 4;
+    private static final String[] CARD_NAMES = {"导航", "音乐", "车辆", "常用应用", "行程", "胎压", "系统快捷"};
+    private static final String DEFAULT_CARD_ORDER = "导航,音乐,车辆,常用应用,行程,胎压,系统快捷";
+    private static final int FAVORITE_LIMIT = 6;
+    private SettingsPanel settingsPanel;
+    private FileTransferPane fileTransfer;
     private static final int ACCENT = 0xff245eaa;
     private boolean active;
     private boolean buildingHome;
@@ -89,7 +91,8 @@ public class MainActivity extends Activity {
         closeEmbeddedMap(); restoreDesktopOnResume = true;
     };
     private boolean restoreDesktopOnResume;
-    private TextView climateStatus;
+    private TextView climatePower, climateCycle, climateDriver, climatePassenger;
+    private boolean climatePending;
     private final android.content.BroadcastReceiver musicUpdates = new android.content.BroadcastReceiver() {
         @Override public void onReceive(android.content.Context context, Intent intent) {
             if (active && musicSession != null) musicSession.refresh();
@@ -135,6 +138,7 @@ public class MainActivity extends Activity {
 
     @Override public void onConfigurationChanged(android.content.res.Configuration configuration) {
         super.onConfigurationChanged(configuration);
+        if (settingsPanel != null) settingsPanel.dismiss();
         rebuildHome();
     }
 
@@ -145,10 +149,10 @@ public class MainActivity extends Activity {
     private void widgetSurface(View card, int width) {
         GradientDrawable glass = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
             new int[]{0xfaffffff, 0xe5e9f1fb});
-        glass.setCornerRadius(dp(20)); glass.setStroke(Math.max(1, dp(1)), 0xeaffffff);
+        glass.setCornerRadius(dp(12)); glass.setStroke(Math.max(1, dp(1)), 0xeaffffff);
         card.setBackground(glass); card.setElevation(dp(2));
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(width), dp(94));
-        params.setMargins(dp(4), 0, dp(4), 0); card.setLayoutParams(params);
+        params.setMargins(dp(3), 0, dp(3), 0); card.setLayoutParams(params);
     }
     private TextView text(String value, int size, int color) {
         TextView t = new TextView(this); t.setText(value);
@@ -173,7 +177,7 @@ public class MainActivity extends Activity {
     }
 
     private void buildHome() {
-        climateStatus = null;
+        clearClimateViews();
         java.util.Arrays.fill(tyreReadings, null);
         tripDistance = null; tripElectric = null; tripFuel = null; vehicleDataStatus = null;
         albumArt = null; musicAppIcon = null; musicTitle = null; playButton = null; previousButton = null; nextButton = null;
@@ -227,7 +231,7 @@ public class MainActivity extends Activity {
         LinearLayout top = new LinearLayout(this); top.setGravity(Gravity.CENTER_VERTICAL); top.setPadding(dp(12), 0, dp(12), 0);
         TextClock smallClock = new TextClock(this); smallClock.setFormat12Hour("HH:mm"); smallClock.setFormat24Hour("HH:mm"); smallClock.setTextColor(INK); smallClock.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, 16 * homeScale);
         top.addView(smallClock); topMusic = text("   ♫  音乐未连接", 12, INK); topMusic.setSingleLine(true); topMusic.setEllipsize(android.text.TextUtils.TruncateAt.END); top.addView(topMusic, new LinearLayout.LayoutParams(0, -2, 1));
-        TextView status = text("状态栏", 12, INK); status.setOnClickListener(v -> showSettings()); top.addView(status);
+        TextView status = text("桌面设置", 12, INK); status.setOnClickListener(v -> showSettings()); top.addView(status);
         if (prefs.getBoolean("top_bar", true)) root.addView(top, position(-1, 36, Gravity.TOP, 0, 0, 0, 0));
         speedLabel = text(speedText, 44, INK); speedLabel.setGravity(Gravity.CENTER);
         speedLabel.setTypeface(null, Typeface.BOLD);
@@ -261,10 +265,10 @@ public class MainActivity extends Activity {
             }
             SharedPreferences.Editor edit = prefs.edit().putBoolean("favorite_card_migrated", true)
                 .putString("card_order", android.text.TextUtils.join(",", order));
-            if (prefs.contains("card_常用应用")) edit.putBoolean("card_全部应用", prefs.getBoolean("card_常用应用", true)).remove("card_常用应用");
+            if (prefs.contains("card_常用应用")) edit.remove("card_常用应用");
             edit.apply(); saved = prefs.getString("card_order", "");
         }
-        for (String name : saved.split(","))
+        for (String name : saved.replace("全部应用", "系统快捷").split(","))
             for (String valid : CARD_NAMES) if (valid.equals(name) && !result.contains(name)) result.add(name);
         for (String name : CARD_NAMES) if (!result.contains(name)) result.add(name);
         return result;
@@ -278,7 +282,7 @@ public class MainActivity extends Activity {
             case "行程": return tripCard();
             case "胎压": return tyreCard();
             case "常用应用": return favoriteCard();
-            default: return allAppsCard();
+            default: return systemShortcutsCard();
         }
     }
 
@@ -289,7 +293,7 @@ public class MainActivity extends Activity {
         box.setOnLongClickListener(v -> { showCardEditor(); return true; }); return box;
     }
     private View tyreCard() {
-        LinearLayout box = dataCard(150); box.setOrientation(LinearLayout.HORIZONTAL); box.setGravity(Gravity.CENTER);
+        LinearLayout box = dataCard(132); box.setOrientation(LinearLayout.HORIZONTAL); box.setGravity(Gravity.CENTER);
         box.setContentDescription("四轮胎压，单位千帕，点击查看诊断");
         for (int side = 0; side < 2; side++) {
             if (side == 1) {
@@ -308,7 +312,7 @@ public class MainActivity extends Activity {
         return box;
     }
     private View tripCard() {
-        LinearLayout box = dataCard(176);
+        LinearLayout box = dataCard(156);
         tripDistance = text("本次里程  -- km", 13, INK); box.addView(tripDistance);
         tripElectric = text("最近电耗  -- kWh/100km", 13, INK); box.addView(tripElectric);
         tripFuel = text("最近油耗  -- L/100km", 13, INK); box.addView(tripFuel);
@@ -332,12 +336,12 @@ public class MainActivity extends Activity {
         if (vehicleDataStatus != null) vehicleDataStatus.setText(VehicleCards.permissionDenied(data, "trip_distance_raw") ? "本次里程未授权 · 点击诊断"
             : data == null ? "无快照 · 点击诊断"
             : "--".equals(distance) && "--".equals(electric) && "--".equals(fuel) ? "行程接口无有效值 · 点击诊断" : "车辆行程数据 · 点击诊断");
-        if (climateStatus != null) climateStatus.setText("空调  " + climateSummary(data));
+        updateClimateBar(data);
     }
 
     private View navigationCard() {
         LinearLayout group = new LinearLayout(this); group.setGravity(Gravity.CENTER);
-        widgetSurface(group, 176);
+        widgetSurface(group, 160);
         String[] icons = {"⌕", "⌂", "P"}; String[] labels = {"搜索", "回家", "停车场"};
         for (int i = 0; i < labels.length; i++) {
             LinearLayout item = new LinearLayout(this); item.setOrientation(LinearLayout.VERTICAL); item.setGravity(Gravity.CENTER);
@@ -361,7 +365,7 @@ public class MainActivity extends Activity {
     private View makeBottomBar() {
         LinearLayout bar = new LinearLayout(this); bar.setGravity(Gravity.CENTER_VERTICAL);
         GradientDrawable dock = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{0xeef7fbff, 0xdde6eef9});
-        dock.setCornerRadius(dp(20)); dock.setStroke(Math.max(1, dp(1)), 0xccffffff); bar.setBackground(dock);
+        dock.setCornerRadius(dp(12)); dock.setStroke(Math.max(1, dp(1)), 0xccffffff); bar.setBackground(dock);
         LinearLayout system = new LinearLayout(this); system.setGravity(Gravity.CENTER_VERTICAL);
         String[] systemNames = {"返回", "主页", "多任务", "应用"};
         for (String name : systemNames) {
@@ -384,45 +388,13 @@ public class MainActivity extends Activity {
             system.addView(button, new LinearLayout.LayoutParams(0, -1, 1));
         }
         bar.addView(system, new LinearLayout.LayoutParams(0, -1, .24f));
-        climateStatus = text("空调  --", 15, INK); climateStatus.setGravity(Gravity.CENTER);
-        climateStatus.setBackgroundResource(android.R.drawable.list_selector_background);
-        climateStatus.setOnClickListener(v -> showClimateControls());
-        bar.addView(climateStatus, new LinearLayout.LayoutParams(0, -1, .52f));
-        LinearLayout shortcuts = new LinearLayout(this); shortcuts.setGravity(Gravity.CENTER_VERTICAL);
-        for (String name : navOrder()) {
-            if (!prefs.getBoolean("nav_" + name, true)) continue;
-            String custom = prefs.getString("nav_app_label_" + name, name);
-            LinearLayout button = new LinearLayout(this); button.setGravity(Gravity.CENTER);
-            button.setBackgroundResource(android.R.drawable.list_selector_background); button.setContentDescription(custom);
-            String component = prefs.getString("nav_app_" + name, "");
-            Drawable icon = null;
-            android.content.ComponentName target = android.content.ComponentName.unflattenFromString(component);
-            if (target != null) try { icon = getPackageManager().getActivityIcon(target); } catch (PackageManager.NameNotFoundException ignored) { }
-            if (icon != null) {
-                ImageView image = new ImageView(this); image.setImageDrawable(icon);
-                image.setScaleType(ImageView.ScaleType.FIT_CENTER);
-                button.addView(image, new LinearLayout.LayoutParams(dp(21), dp(21)));
-            } else {
-                ImageView symbol = new ImageView(this); symbol.setImageDrawable(new NavIconDrawable(name));
-                symbol.setScaleType(ImageView.ScaleType.FIT_CENTER);
-                button.addView(symbol, new LinearLayout.LayoutParams(dp(21), dp(21)));
-            }
-            button.setOnLongClickListener(v -> { configureNav(name); return true; });
-            button.setOnClickListener(v -> {
-                String selected = prefs.getString("nav_app_" + name, "");
-                if (!selected.isEmpty()) { launchComponent(selected); return; }
-                switch (name) {
-                    case "返回": onBackPressed(); break;
-                    case "主页": break;
-                    case "导航": chooseNavigation(); break;
-                    case "音乐": openMusic(); break;
-                    case "应用": showApps("全部应用"); break;
-                    default: showSettings();
-                }
-            });
-            shortcuts.addView(button, new LinearLayout.LayoutParams(0, -1, 1));
-        }
-        bar.addView(shortcuts, new LinearLayout.LayoutParams(0, -1, .24f));
+        LinearLayout climate = new LinearLayout(this); climate.setGravity(Gravity.CENTER_VERTICAL);
+        climatePower = climateButton(climate, "空调", 1.15f, () -> sendClimateCommand("power:toggle"));
+        climatePower.setOnLongClickListener(v -> { openOriginalClimate(); return true; });
+        climateTemperature(climate, 1);
+        climateTemperature(climate, 2);
+        climateCycle = climateButton(climate, "循环", 1.2f, () -> sendClimateCommand("cycle:toggle"));
+        bar.addView(climate, new LinearLayout.LayoutParams(0, -1, .76f));
         return bar;
     }
 
@@ -432,34 +404,43 @@ public class MainActivity extends Activity {
             .setPositiveButton("前往设置", (d, i) -> { try { startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)); } catch (ActivityNotFoundException e) { toast("系统未提供无障碍设置"); } })
             .setNegativeButton("取消", null).show();
     }
-    private String climateSummary(org.json.JSONObject data) {
-        if (VehicleCards.permissionDenied(data, "ac_start")) return "车机未授权 · 请用原车空调";
-        int power = VehicleCards.code(data, "ac_start", 0, 1), wind = VehicleCards.code(data, "ac_wind", 0, 7);
-        return (power < 0 ? "状态未知" : power == 1 ? "开启" : "关闭") + " · 主 " + VehicleCards.temperature(data, 1)
-            + " / 副 " + VehicleCards.temperature(data, 2) + " · 风量 " + (wind < 0 ? "--" : wind);
+    private void clearClimateViews() { climatePower = climateCycle = climateDriver = climatePassenger = null; }
+    private TextView climateButton(LinearLayout bar, String title, float weight, Runnable action) {
+        TextView control = text(title, 14, INK); control.setGravity(Gravity.CENTER); control.setSingleLine(true);
+        control.setBackgroundResource(android.R.drawable.list_selector_background);
+        control.setOnClickListener(v -> action.run()); bar.addView(control, new LinearLayout.LayoutParams(0, -1, weight)); return control;
     }
-    private void showClimateControls() {
-        org.json.JSONObject data = vehicleBridge.data();
-        if (VehicleCards.permissionDenied(data, "ac_start")) {
-            AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle("车机未授权空调接口")
-                .setMessage("无线 ADB 已连接，但车机没有授予辅助进程空调权限。CarDesk 不会发送空调指令。请使用原车空调栏。")
-                .setNeutralButton("桥接诊断", (d, i) -> showVehicleBridge()).setNegativeButton("关闭", null);
-            Intent settings = originalCarSettings();
-            if (settings != null) dialog.setPositiveButton("原车设置", (d, i) -> {
-                try { startActivity(settings); } catch (RuntimeException error) { toast("原车设置无法打开，请使用原车空调栏"); }
-            });
-            dialog.show(); return;
-        }
-        if (VehicleCards.code(data, "ac_start", 0, 1) < 0) { showVehicleBridge(); return; }
-        List<ChoicePanel.Item> items = new ArrayList<>();
-        items.add(new ChoicePanel.Item("开启空调", "仅停车测试；请求后核对原车状态", null, false, () -> sendClimateCommand("power:1")));
-        items.add(new ChoicePanel.Item("关闭空调", "不会自动重试控制指令", null, false, () -> sendClimateCommand("power:0")));
-        for (int level = 1; VehicleCards.code(data, "ac_wind", 0, 7) >= 0 && level <= 7; level++) {
-            final int value = level;
-            items.add(new ChoicePanel.Item("风量 " + level, "参考APK参数，尚待车型验证", null, data.optInt("ac_wind", -1) == level,
-                () -> sendClimateCommand("wind:" + value)));
-        }
-        ChoicePanel.show(this, "空调控制（实验）", climateSummary(data), items);
+    private void climateTemperature(LinearLayout bar, int zone) {
+        String seat = zone == 1 ? "主驾" : "副驾";
+        TextView minus = climateButton(bar, "−", .65f, () -> sendClimateCommand("temp:" + zone + ":-"));
+        minus.setContentDescription(seat + "温度降低");
+        TextView value = text(seat + " --", 13, INK); value.setGravity(Gravity.CENTER); value.setSingleLine(true);
+        bar.addView(value, new LinearLayout.LayoutParams(0, -1, 1.25f));
+        if (zone == 1) climateDriver = value; else climatePassenger = value;
+        TextView plus = climateButton(bar, "+", .65f, () -> sendClimateCommand("temp:" + zone + ":+"));
+        plus.setContentDescription(seat + "温度升高");
+    }
+    private void updateClimateBar(org.json.JSONObject data) {
+        if (climatePower == null) return;
+        int power = VehicleCards.code(data, "ac_start", 0, 1), cycle = VehicleCards.code(data, "ac_cycle", 0, 1);
+        climatePower.setText(climatePending ? "空调…" : VehicleCards.permissionDenied(data, "ac_start") ? "空调未授权"
+            : power == 1 ? "空调 开" : power == 0 ? "空调 关" : "空调 --");
+        climatePower.setContentDescription(climatePower.getText() + "，长按打开原生空调设置");
+        climatePower.setTextColor(power == 1 ? ACCENT : INK);
+        climateDriver.setText("主驾 " + VehicleCards.temperature(data, 1));
+        climatePassenger.setText("副驾 " + VehicleCards.temperature(data, 2));
+        climateCycle.setText(cycle == 1 ? "内循环" : cycle == 0 ? "外循环" : "循环 --");
+    }
+    private void openOriginalClimate() {
+        String pkg = "com.byd.airconditioning";
+        try {
+            int flags = getPackageManager().getApplicationInfo(pkg, 0).flags;
+            if ((flags & (android.content.pm.ApplicationInfo.FLAG_SYSTEM | android.content.pm.ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0) {
+                startActivity(new Intent().setClassName(pkg, pkg + ".mainactivity.FullScreenMainActivity").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                return;
+            }
+        } catch (PackageManager.NameNotFoundException | RuntimeException ignored) { }
+        toast("此设备没有可打开的原生空调入口，请使用原车空调栏");
     }
     private Intent originalCarSettings() {
         String pkg = "com.byd.carsettings";
@@ -471,28 +452,26 @@ public class MainActivity extends Activity {
         return null;
     }
     private void sendClimateCommand(String command) {
-        new AlertDialog.Builder(this).setTitle("确认空调操作")
-            .setMessage("请停车测试。将向车辆发送一次空调控制请求；返回成功也需核对原车实际状态。")
-            .setPositiveButton("执行", (d, i) -> {
-                org.json.JSONObject data = vehicleBridge.data();
-                if (VehicleCards.code(data, "ac_start", 0, 1) < 0
-                        || (command.startsWith("wind:") && VehicleCards.code(data, "ac_wind", 0, 7) < 0)) {
-                    toast("空调状态已失效，请重新连接"); return;
-                }
-                adbConnection.climate(adbHost(), adbPort(), command, output -> {
+        if (climatePending || !active) return;
+        org.json.JSONObject data = vehicleBridge.data();
+        if (VehicleCards.permissionDenied(data, "ac_start")) { toast("车机未授权空调接口，请长按开关使用原生空调"); return; }
+        int power = VehicleCards.code(data, "ac_start", 0, 1);
+        if (power < 0) { toast("空调状态不可用，请长按打开原生空调或查看桥接诊断"); return; }
+        if (!"power:toggle".equals(command) && power != 1) { toast("请先打开空调"); return; }
+        climatePending = true; updateClimateBar(data);
+        adbConnection.climate(adbHost(), adbPort(), command, output -> {
+                    climatePending = false;
                     if (isFinishing() || isDestroyed()) return;
+                    updateClimateBar(vehicleBridge.data());
                     for (String line : output.split("\\r?\\n")) if (line.startsWith(VehicleBridgeMain.CONTROL_PREFIX)) {
                         try {
                             org.json.JSONObject result = new org.json.JSONObject(line.substring(VehicleBridgeMain.CONTROL_PREFIX.length()));
-                            toast(result.optBoolean("accepted", false) ? "车辆接口已接受请求，请核对原车状态"
-                                : "空调请求失败：" + result.optString("error", "返回码 " + result.optString("code", "未知")));
+                            if (!result.optBoolean("accepted", false)) toast("空调请求失败：" + result.optString("error", "返回码 " + result.optString("code", "未知")));
                             return;
                         } catch (org.json.JSONException ignored) { break; }
                     }
-                    new AlertDialog.Builder(this).setTitle("空调请求结果未知").setMessage(output.isEmpty() ? "无返回信息" : output)
-                        .setPositiveButton("关闭", null).show();
-                });
-            }).setNegativeButton("取消", null).show();
+                    toast(output.isEmpty() ? "未确认空调操作，请检查原车状态" : "未确认空调操作：" + output);
+        });
     }
 
     private void openSystemRecents() {
@@ -509,36 +488,9 @@ public class MainActivity extends Activity {
         });
     }
 
-    private List<String> navOrder() {
-        String[] defaults = {"导航", "音乐", "设置"};
-        List<String> result = new ArrayList<>();
-        for (String name : prefs.getString("nav_order", "导航,音乐,设置").split(","))
-            for (String valid : defaults) if (valid.equals(name) && !result.contains(name)) result.add(name);
-        for (String name : defaults) if (!result.contains(name)) result.add(name);
-        return result;
-    }
-    private void editNavOrder() {
-        List<String> order = navOrder();
-        String[] labels = new String[order.size()];
-        for (int i = 0; i < order.size(); i++) labels[i] = (prefs.getBoolean("nav_" + order.get(i), true) ? "显示  " : "隐藏  ") + order.get(i);
-        new AlertDialog.Builder(this).setTitle("右侧自定义按钮").setItems(labels, (dialog, index) -> {
-            String name = order.get(index);
-            new AlertDialog.Builder(this).setTitle(name).setItems(new String[]{"显示 / 隐藏", "向左移动", "向右移动", "绑定应用 / 恢复默认"}, (d, action) -> {
-                if (action == 3) { configureNav(name); return; }
-                if (action == 0) prefs.edit().putBoolean("nav_" + name, !prefs.getBoolean("nav_" + name, true)).apply();
-                else {
-                    int target = index + (action == 1 ? -1 : 1);
-                    if (target >= 0 && target < order.size()) Collections.swap(order, index, target);
-                    prefs.edit().putString("nav_order", android.text.TextUtils.join(",", order)).apply();
-                }
-                rebuildHome(); editNavOrder();
-            }).setNegativeButton("取消", null).show();
-        }).setNegativeButton("完成", null).show();
-    }
-
     private View card(String icon, String title, String subtitle, Runnable action) {
         LinearLayout box = new LinearLayout(this); box.setGravity(Gravity.CENTER_VERTICAL); box.setPadding(dp(10), 0, dp(8), 0);
-        widgetSurface(box, 124);
+        widgetSurface(box, 113);
         if ("vehicle".equals(icon)) {
             ImageView symbol = new ImageView(this); symbol.setImageDrawable(new CarIconDrawable());
             symbol.setPadding(dp(8), dp(8), dp(8), dp(8)); symbol.setContentDescription("车辆");
@@ -555,15 +507,40 @@ public class MainActivity extends Activity {
         box.setOnLongClickListener(v -> { showCardEditor(); return true; }); return box;
     }
 
-    private View allAppsCard() {
-        LinearLayout box = new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL); box.setGravity(Gravity.CENTER);
-        widgetSurface(box, 62);
-        ImageView icon = new ImageView(this); icon.setImageDrawable(new NavIconDrawable("应用"));
-        box.addView(icon, new LinearLayout.LayoutParams(dp(24), dp(24)));
-        TextView caption = text("应用", 11, INK); caption.setPadding(0, dp(4), 0, 0); box.addView(caption);
-        box.setContentDescription("打开全部应用"); box.setOnClickListener(v -> showApps("全部应用"));
-        box.setOnLongClickListener(v -> { showCardEditor(); return true; });
+    private View systemShortcutsCard() {
+        LinearLayout box = new LinearLayout(this); box.setGravity(Gravity.CENTER); widgetSurface(box, 182);
+        addSystemShortcut(box, "设置", "桌面设置", this::showSettings);
+        addSystemShortcut(box, "车辆", "原车设置", () -> {
+            Intent settings = originalCarSettings();
+            if (settings == null) { toast("未找到可打开的比亚迪原车设置"); return; }
+            try { startActivity(settings); } catch (RuntimeException e) { toast("原车设置无法打开"); }
+        });
+        addSystemShortcut(box, "主页", "返回原桌面", this::returnToOriginalHome);
         return box;
+    }
+    private void addSystemShortcut(LinearLayout box, String icon, String name, Runnable action) {
+        LinearLayout button = new LinearLayout(this); button.setOrientation(LinearLayout.VERTICAL); button.setGravity(Gravity.CENTER);
+        ImageView image = new ImageView(this); image.setImageDrawable("车辆".equals(icon) ? new CarIconDrawable() : new NavIconDrawable(icon));
+        button.addView(image, new LinearLayout.LayoutParams(dp(21), dp(21)));
+        TextView caption = text(name, 10, INK); caption.setGravity(Gravity.CENTER); caption.setPadding(0, dp(6), 0, 0); button.addView(caption);
+        button.setContentDescription(name); button.setBackgroundResource(android.R.drawable.list_selector_background);
+        button.setOnClickListener(v -> action.run()); button.setOnLongClickListener(v -> { showCardEditor(); return true; });
+        box.addView(button, new LinearLayout.LayoutParams(0, -1, 1));
+    }
+    private void openAndroidSettings() {
+        try { startActivity(new Intent(Settings.ACTION_SETTINGS)); } catch (RuntimeException e) { toast("系统设置不可用"); }
+    }
+    private void returnToOriginalHome() {
+        PackageManager pm = getPackageManager();
+        Intent home = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        for (ResolveInfo entry : pm.queryIntentActivities(home, 0)) {
+            if (entry.activityInfo == null || !"com.byd.launcher".equals(entry.activityInfo.packageName)) continue;
+            int flags = entry.activityInfo.applicationInfo.flags;
+            if ((flags & (android.content.pm.ApplicationInfo.FLAG_SYSTEM | android.content.pm.ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) == 0) continue;
+            try { startActivity(new Intent(home).setClassName(entry.activityInfo.packageName, entry.activityInfo.name)); return; }
+            catch (RuntimeException ignored) { }
+        }
+        try { startActivity(home); } catch (RuntimeException e) { toast("未找到可打开的系统桌面"); }
     }
 
     private List<String> favoriteApps() {
@@ -582,7 +559,7 @@ public class MainActivity extends Activity {
 
     private View favoriteCard() {
         LinearLayout box = new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL); box.setGravity(Gravity.CENTER_VERTICAL);
-        box.setPadding(dp(8), dp(5), dp(8), dp(5)); widgetSurface(box, 174);
+        box.setPadding(dp(8), dp(5), dp(8), dp(5)); widgetSurface(box, 198);
         List<String> favorites = favoriteApps();
         TextView title = text("常用应用", 11, INK); title.setPadding(dp(4), 0, 0, dp(5));
         title.setOnClickListener(v -> chooseFavorite(null)); box.addView(title);
@@ -640,7 +617,7 @@ public class MainActivity extends Activity {
                 saveFavorites(entries);
             }));
         }
-        ChoicePanel.show(this, "选择常用应用", "最多添加四个图标；点击启动，长按替换或移除。", choices);
+        ChoicePanel.show(this, "选择常用应用", "最多添加六个图标；点击启动，长按替换或移除。", choices);
     }
 
     private List<ResolveInfo> launchableApps() {
@@ -678,7 +655,7 @@ public class MainActivity extends Activity {
 
     private View musicCard() {
         LinearLayout box = new LinearLayout(this); box.setGravity(Gravity.CENTER_VERTICAL); box.setPadding(dp(16), dp(8), dp(12), dp(8));
-        widgetSurface(box, 225);
+        widgetSurface(box, 200);
         albumArt = new ImageView(this); albumArt.setScaleType(ImageView.ScaleType.CENTER_CROP); albumArt.setContentDescription("打开音乐应用");
         albumArt.setBackground(shape(0x33587896, 8)); albumArt.setClipToOutline(true);
         albumArt.setOnClickListener(v -> openMusic()); box.addView(albumArt, new LinearLayout.LayoutParams(dp(48), dp(48)));
@@ -931,11 +908,12 @@ public class MainActivity extends Activity {
         speedMonitor.stop();
     }
     @Override protected void onStop() {
+        if (fileTransfer != null) fileTransfer.stopReceiving();
         // Some DiLink rejection dialogs briefly cover the Activity. Don't tear down the other pane immediately.
         if (splitOpen) splitHandler.postDelayed(releaseStoppedSplit, 1500);
         super.onStop();
     }
-    @Override protected void onDestroy() { wallpaperGeneration++; if (wallpaperLoad != null) wallpaperLoad.cancel(true); wallpaperWorker.shutdownNow(); closeEmbeddedMap(); adbConnection.close(); speedMonitor.stop(); musicSession.stop(); if (videoWallpaper != null) videoWallpaper.stopPlayback(); super.onDestroy(); }
+    @Override protected void onDestroy() { if (settingsPanel != null) settingsPanel.dismiss(); wallpaperGeneration++; if (wallpaperLoad != null) wallpaperLoad.cancel(true); wallpaperWorker.shutdownNow(); closeEmbeddedMap(); adbConnection.close(); speedMonitor.stop(); musicSession.stop(); if (videoWallpaper != null) videoWallpaper.stopPlayback(); super.onDestroy(); }
     @Override public void onBackPressed() { if (splitOpen) rebuildHome(); else showSettings(); }
 
     private void launchComponent(String value) {
@@ -943,21 +921,6 @@ public class MainActivity extends Activity {
         if (component == null) { toast("快捷方式无效，请重新配置"); return; }
         try { startActivity(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setComponent(component).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); }
         catch (RuntimeException e) { toast("应用无法打开，请长按按键重新配置"); }
-    }
-    private void configureNav(String slot) {
-        List<ResolveInfo> apps = launchableApps();
-        String[] labels = new String[apps.size() + 1]; labels[0] = "恢复默认功能";
-        for (int i = 0; i < apps.size(); i++) labels[i + 1] = apps.get(i).loadLabel(getPackageManager()).toString();
-        new AlertDialog.Builder(this).setTitle("配置按键：" + slot).setItems(labels, (dialog, index) -> {
-            SharedPreferences.Editor edit = prefs.edit();
-            if (index == 0) edit.remove("nav_app_" + slot).remove("nav_app_label_" + slot);
-            else {
-                ResolveInfo app = apps.get(index - 1);
-                edit.putString("nav_app_" + slot, new android.content.ComponentName(app.activityInfo.packageName, app.activityInfo.name).flattenToString());
-                edit.putString("nav_app_label_" + slot, labels[index]);
-            }
-            edit.apply(); rebuildHome();
-        }).setNegativeButton("取消", null).show();
     }
     private void rebuildHome() {
         restoreDesktopOnResume = false;
@@ -978,6 +941,7 @@ public class MainActivity extends Activity {
     }
     @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(request, permissions, results);
+        if (request == FileTransferPane.STORAGE_REQUEST && fileTransfer != null) fileTransfer.onStoragePermission(results);
         if (request == 103 && active && prefs.getBoolean("show_speed", true)) speedMonitor.start();
     }
 
@@ -1000,7 +964,10 @@ public class MainActivity extends Activity {
     }
 
     private void showSettings() {
+        if (settingsPanel != null) return;
         SettingsPanel panel = new SettingsPanel(this, prefs, this::rebuildHome);
+        settingsPanel = panel;
+        panel.onDismiss(() -> { if (settingsPanel == panel) settingsPanel = null; });
         panel.category("显示设置");
         panel.toggle("桌面大时钟", "默认显示时间与日期；保留已保存的开关", "clock", true);
         panel.toggle("实时车速", "左上角显示GPS速度，仅供辅助参考", "show_speed", true);
@@ -1019,8 +986,6 @@ public class MainActivity extends Activity {
         panel.action("默认壁纸", "切回内置壁纸，不删除已添加的壁纸", "切换", () -> { wallpapers.selectDefault(); restoreWallpaper(); });
         panel.category("桌面卡片");
         panel.action("卡片管理", "选择显示的卡片并调整顺序", "管理", this::showCardEditor);
-        panel.category("按键设置");
-        panel.action("右侧功能按钮", "显示、排序并绑定应用；也可长按按键", "管理", this::editNavOrder);
         panel.category("导航与音乐");
         panel.action("音乐 / 导航 3:7", "左侧音乐，右侧虚拟屏导航；仅停车配置", "打开", () -> { panel.dismiss(); openCustomSplit(); });
         panel.toggle("分屏左侧使用完整音乐 App", "实验：复用默认播放器；不兼容则显示音乐卡片", SPLIT_FULL_MUSIC, false);
@@ -1031,8 +996,10 @@ public class MainActivity extends Activity {
             .setMessage("通知使用权：" + (hasMusicAccess() ? "已开启" : "未开启") + "\n" + musicSession.diagnostics())
             .setPositiveButton("关闭", null).show());
         panel.category("系统设置");
-        panel.action("文件互传", "同一 Wi-Fi，手机浏览器扫码上传到车机", "打开", () -> {
-            panel.dismiss(); startActivity(new Intent(this, FileTransferActivity.class));
+        panel.inline("文件互传", parent -> {
+            FileTransferPane pane = new FileTransferPane(this, panel, parent);
+            fileTransfer = pane;
+            return () -> { pane.close(); if (fileTransfer == pane) fileTransfer = null; };
         });
         panel.toggle("启动时自动连接ADB", "自动尝试本机调试，首次在系统弹窗始终允许", "adb_auto", true);
         panel.action("无线ADB连接", "本机TCP调试连接、密钥授权与辅助进程", "连接", this::showAdbConnection);
@@ -1043,7 +1010,7 @@ public class MainActivity extends Activity {
             .setMessage("应用直接读取：" + vehicleSpeedProbe + "\n\nADB辅助进程：" + (vehicleBridge.data() == null ? "未收到桥接数据" : vehicleBridge.data().optString("speed_raw", vehicleBridge.data().optString("speed_raw_error", "未返回")))
                 + "\n\n当前仍使用GPS；原始值需核实单位及实时性。")
             .setPositiveButton("关闭", null).show());
-        panel.action("Android 系统设置", "打开设备的系统设置页面", "打开", () -> { try { startActivity(new Intent(Settings.ACTION_SETTINGS)); } catch (ActivityNotFoundException e) { toast("系统设置不可用"); } });
+        panel.action("Android 系统设置", "打开设备的系统设置页面", "打开", this::openAndroidSettings);
         panel.show();
     }
     private String adbHost() { return prefs.getString("adb_host", "127.0.0.1"); }
@@ -1090,7 +1057,7 @@ public class MainActivity extends Activity {
         splitOpen = true; splitTarget = intent; splitMapSettled = false;
         wallpaperGeneration++; if (wallpaperLoad != null) wallpaperLoad.cancel(true);
         if (videoWallpaper != null) { videoWallpaper.stopPlayback(); videoWallpaper = null; }
-        topMusic = null; climateStatus = null; speedLabel = null;
+        topMusic = null; clearClimateViews(); speedLabel = null;
         java.util.Arrays.fill(tyreReadings, null);
         tripDistance = tripElectric = tripFuel = vehicleDataStatus = null;
         LinearLayout page = new LinearLayout(this); page.setOrientation(LinearLayout.VERTICAL); page.setBackgroundColor(0xffe9eff5);

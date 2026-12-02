@@ -30,7 +30,7 @@ final class LocalAdbClient implements Closeable {
         if (!(address.isLoopbackAddress() || NetworkInterface.getByInetAddress(address) != null))
             throw new IOException("仅允许连接本机ADB地址，不能连接其他设备");
         state.accept("正在连接本机ADB…");
-        socket.connect(new InetSocketAddress(address, port), 5000); socket.setSoTimeout(60000); socket.setTcpNoDelay(true);
+        socket.connect(new InetSocketAddress(address, port), 3500); socket.setSoTimeout(4500); socket.setTcpNoDelay(true);
         input = new DataInputStream(socket.getInputStream()); output = socket.getOutputStream();
         AdbIdentity identity = AdbIdentity.load(context);
         write(CNXN, 0x01000000, 4096, "host::cardesk\0".getBytes("UTF-8"));
@@ -42,6 +42,7 @@ final class LocalAdbClient implements Closeable {
             if (!signed) { write(AUTH, 2, 0, identity.sign(packet.data)); signed = true; }
             else if (!sentPublic) {
                 if (!allowPrompt) throw new AuthorizationRequired();
+                socket.setSoTimeout(60000);
                 state.accept("等待调试授权：请在系统弹窗允许CarDesk密钥（最长60秒）");
                 write(AUTH, 3, 0, identity.publicPayload()); sentPublic = true;
             } else throw new IOException("ADB认证未获允许，请重新连接并确认授权");
@@ -49,6 +50,9 @@ final class LocalAdbClient implements Closeable {
         throw new IOException("ADB握手次数超限");
     }
     void shell(String script, Consumer<String> received) throws Exception {
+        shell(script, 0, received);
+    }
+    void shell(String script, int idleTimeoutMs, Consumer<String> received) throws Exception {
         write(OPEN, 1, 0, ("shell:" + script + "\0").getBytes("UTF-8"));
         int remote = 0;
         boolean opened = false;
@@ -61,7 +65,7 @@ final class LocalAdbClient implements Closeable {
             if (packet.arg1 != 1) throw new IOException("ADB流标识错误");
             if (packet.command == OKAY) {
                 if (opened && packet.arg0 != remote) throw new IOException("ADB远端流变更");
-                remote = packet.arg0; opened = true; socket.setSoTimeout(0);
+                remote = packet.arg0; opened = true; socket.setSoTimeout(idleTimeoutMs);
             } else if (packet.command == WRTE && opened && packet.arg0 == remote) {
                 pending.put(packet.data); pending.flip();
                 java.nio.CharBuffer chars = java.nio.CharBuffer.allocate(pending.remaining() + 4);

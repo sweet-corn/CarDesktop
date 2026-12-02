@@ -20,11 +20,24 @@ public class BridgeProtocolTest {
         assertEquals("next", lines.get(2));
     }
     @Test public void bridgeCommandsAreClosedVocabulary() {
-        assertTrue(VehicleBridge.isClimateCommand("power:0"));
-        assertTrue(VehicleBridge.isClimateCommand("wind:7"));
-        assertFalse(VehicleBridge.isClimateCommand("wind:8"));
+        assertTrue(VehicleBridge.isClimateCommand("power:toggle"));
+        assertTrue(VehicleBridge.isClimateCommand("cycle:toggle"));
+        assertTrue(VehicleBridge.isClimateCommand("temp:1:+"));
+        assertTrue(VehicleBridge.isClimateCommand("temp:2:-"));
+        assertFalse(VehicleBridge.isClimateCommand("temp:3:+"));
+        assertFalse(VehicleBridge.isClimateCommand("temp:1:+;id"));
         assertFalse(VehicleBridge.isClimateCommand("power:1;reboot"));
         try { VehicleBridge.startCommand("power:1;reboot"); fail(); }
         catch (IllegalArgumentException expected) { }
+    }
+    @Test public void climateCommandsRejectUnknownStatesAndUnconfirmedTemperatureRanges() {
+        assertEquals(1, ClimateValues.toggle(0));
+        assertEquals(0, ClimateValues.toggle(1));
+        assertEquals(25, ClimateValues.celsiusStep(1, 24, 1));
+        assertEquals(23, ClimateValues.celsiusStep(1, 24, -1));
+        assertThrows(IllegalStateException.class, () -> ClimateValues.toggle(-1));
+        assertThrows(IllegalStateException.class, () -> ClimateValues.requireOn(0));
+        assertThrows(IllegalStateException.class, () -> ClimateValues.celsiusStep(0, 72, 1));
+        assertThrows(IllegalStateException.class, () -> ClimateValues.celsiusStep(1, 33, 1));
     }
 }
