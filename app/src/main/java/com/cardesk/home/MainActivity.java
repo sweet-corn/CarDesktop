@@ -151,8 +151,8 @@ public class MainActivity extends Activity {
             new int[]{0xfaffffff, 0xe5e9f1fb});
         glass.setCornerRadius(dp(12)); glass.setStroke(Math.max(1, dp(1)), 0xeaffffff);
         card.setBackground(glass); card.setElevation(dp(2));
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(width), dp(94));
-        params.setMargins(dp(3), 0, dp(3), 0); card.setLayoutParams(params);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(width * 1.10f), dp(104));
+        params.setMargins(dp(4), 0, dp(4), 0); card.setLayoutParams(params);
     }
     private TextView text(String value, int size, int color) {
         TextView t = new TextView(this); t.setText(value);
@@ -242,8 +242,8 @@ public class MainActivity extends Activity {
         if (prefs.getBoolean("show_speed", true)) root.addView(speedLabel, position(220, 140, Gravity.TOP | Gravity.START, 24, 80, 0, 0));
 
         HorizontalScrollView scroll = new HorizontalScrollView(this); scroll.setHorizontalScrollBarEnabled(false);
-        LinearLayout cards = new LinearLayout(this); cards.setPadding(dp(8), dp(7), dp(8), dp(7)); cards.setGravity(Gravity.CENTER_VERTICAL);
-        scroll.addView(cards); root.addView(scroll, position(-1, 108, Gravity.BOTTOM, 0, 0, 0, prefs.getBoolean("bottom_bar", true) ? 48 : 0));
+        LinearLayout cards = new LinearLayout(this); cards.setPadding(dp(8), dp(8), dp(8), dp(8)); cards.setGravity(Gravity.CENTER_VERTICAL);
+        scroll.addView(cards); root.addView(scroll, position(-1, 120, Gravity.BOTTOM, 0, 0, 0, prefs.getBoolean("bottom_bar", true) ? 48 : 0));
         for (String name : cardOrder()) if (prefs.getBoolean("card_" + name, true)) cards.addView(makeHomeCard(name));
         if (prefs.getBoolean("bottom_bar", true)) root.addView(makeBottomBar(), position(-1, 44, Gravity.BOTTOM, 8, 0, 8, 3));
         setContentView(root);
@@ -559,7 +559,7 @@ public class MainActivity extends Activity {
 
     private View favoriteCard() {
         LinearLayout box = new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL); box.setGravity(Gravity.CENTER_VERTICAL);
-        box.setPadding(dp(8), dp(5), dp(8), dp(5)); widgetSurface(box, 198);
+        box.setPadding(dp(8), dp(5), dp(8), dp(5)); widgetSurface(box, 210);
         List<String> favorites = favoriteApps();
         TextView title = text("常用应用", 11, INK); title.setPadding(dp(4), 0, 0, dp(5));
         title.setOnClickListener(v -> chooseFavorite(null)); box.addView(title);
