@@ -1027,7 +1027,7 @@ public class MainActivity extends Activity {
         button.setTextColor(ink);
         button.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x253169a8),
             shape(accent ? 0xffe1eeff : 0xffedf2f7, 12), null));
-        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-2, dp(48));
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-2, dp(34));
         p.setMarginStart(dp(8)); button.setLayoutParams(p);
         return button;
     }
@@ -1061,7 +1061,7 @@ public class MainActivity extends Activity {
         java.util.Arrays.fill(tyreReadings, null);
         tripDistance = tripElectric = tripFuel = vehicleDataStatus = null;
         LinearLayout page = new LinearLayout(this); page.setOrientation(LinearLayout.VERTICAL); page.setBackgroundColor(0xffe9eff5);
-        LinearLayout header = new LinearLayout(this); header.setGravity(Gravity.CENTER_VERTICAL); header.setPadding(dp(8), dp(6), dp(16), dp(6));
+        LinearLayout header = new LinearLayout(this); header.setGravity(Gravity.CENTER_VERTICAL); header.setPadding(dp(8), dp(4), dp(16), dp(4));
         header.setBackgroundColor(Color.WHITE);
         android.widget.Button back = splitButton("‹  桌面", false); back.setContentDescription("返回桌面"); back.setOnClickListener(v -> rebuildHome()); header.addView(back);
         TextView title = text("音乐 · 导航", 18, INK); title.setTypeface(null, Typeface.BOLD);
