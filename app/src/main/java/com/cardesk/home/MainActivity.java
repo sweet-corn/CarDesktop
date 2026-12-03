@@ -641,16 +641,17 @@ public class MainActivity extends Activity {
         selectNavigation();
     }
     private void selectNavigation() {
-        String[] packages = {"com.autonavi.amapauto", "com.autonavi.minimap", "com.baidu.BaiduMap", "com.baidu.navi", "com.tencent.map", "com.tencent.wecarnavi"};
-        String[] names = {"高德地图车机版", "高德地图", "百度地图", "百度导航", "腾讯地图", "腾讯车载导航"};
+        PackageManager pm = getPackageManager();
+        String selected = prefs.getString("navigation_app", "");
+        java.util.Set<String> seen = new java.util.HashSet<>();
         List<ChoicePanel.Item> choices = new ArrayList<>();
-        for (int i = 0; i < packages.length; i++) if (getPackageManager().getLaunchIntentForPackage(packages[i]) != null) {
-            String name = packages[i]; Drawable icon = null;
-            try { icon = getPackageManager().getApplicationIcon(name); } catch (PackageManager.NameNotFoundException ignored) { }
-            choices.add(new ChoicePanel.Item(names[i], "", icon, name.equals(prefs.getString("navigation_app", "")),
-                () -> prefs.edit().putString("navigation_app", name).apply()));
+        for (ResolveInfo app : launchableApps()) {
+            String pkg = app.activityInfo.packageName;
+            if (getPackageName().equals(pkg) || !seen.add(pkg) || pm.getLaunchIntentForPackage(pkg) == null) continue;
+            choices.add(new ChoicePanel.Item(app.loadLabel(pm).toString(), pkg, app.loadIcon(pm), pkg.equals(selected),
+                () -> prefs.edit().putString("navigation_app", pkg).apply()));
         }
-        ChoicePanel.show(this, "默认导航", "选择高德、百度或腾讯地图，设置自动保存", choices);
+        ChoicePanel.show(this, "默认导航应用", "可选择任意可启动的应用；是否支持分屏取决于应用和车机。", choices);
     }
 
     private View musicCard() {
@@ -989,7 +990,7 @@ public class MainActivity extends Activity {
         panel.category("导航与音乐");
         panel.action("音乐 / 导航 3:7", "左侧音乐，右侧虚拟屏导航；仅停车配置", "打开", () -> { panel.dismiss(); openCustomSplit(); });
         panel.toggle("分屏左侧使用完整音乐 App", "实验：复用默认播放器；不兼容则显示音乐卡片", SPLIT_FULL_MUSIC, false);
-        panel.action("默认导航应用", "选择高德、百度或腾讯地图", "选择", this::selectNavigation);
+        panel.action("默认导航应用", "从已安装的可启动应用中选择，不限制地图品牌", "选择", this::selectNavigation);
         panel.action("默认音乐应用", "指定播放器或跟随当前播放", "选择", this::selectMusic);
         panel.action("音乐通知使用权", "自动ADB授权；可访问通知和媒体信息，不清除通知", "授权", this::requestMusicAccess);
         panel.action("音乐连接诊断", "检查权限和当前媒体会话", "查看", () -> new AlertDialog.Builder(new android.view.ContextThemeWrapper(this, android.R.style.Theme_Material_Light_Dialog_Alert)).setTitle("音乐连接诊断")
@@ -1035,7 +1036,7 @@ public class MainActivity extends Activity {
     private void openCustomSplit() {
         String map = prefs.getString("navigation_app", "");
         Intent intent = map.isEmpty() ? null : getPackageManager().getLaunchIntentForPackage(map);
-        if (intent == null || intent.getComponent() == null) { toast("请先选择已安装的地图"); selectNavigation(); return; }
+        if (intent == null || intent.getComponent() == null) { toast("请先选择可启动的导航应用"); selectNavigation(); return; }
         openSplitForMap(intent);
     }
     private String splitCompatibilityKey(Intent target) {
