@@ -997,6 +997,7 @@ public class MainActivity extends Activity {
             .setMessage("通知使用权：" + (hasMusicAccess() ? "已开启" : "未开启") + "\n" + musicSession.diagnostics())
             .setPositiveButton("关闭", null).show());
         panel.category("系统设置");
+        panel.inline("动力电池健康度", parent -> showBatteryHealth(panel, parent));
         panel.inline("文件互传", parent -> {
             FileTransferPane pane = new FileTransferPane(this, panel, parent);
             fileTransfer = pane;
@@ -1013,6 +1014,34 @@ public class MainActivity extends Activity {
             .setPositiveButton("关闭", null).show());
         panel.action("Android 系统设置", "打开设备的系统设置页面", "打开", this::openAndroidSettings);
         panel.show();
+    }
+    private Runnable showBatteryHealth(SettingsPanel panel, LinearLayout parent) {
+        TextView description = panel.label("读取动力电池 SOH，不是当前剩余电量。结果仅供参考。", 14, 0xff52657d);
+        parent.addView(description);
+        TextView value = panel.label("-- %", 28, ACCENT); value.setPadding(0, panel.dp(10), 0, panel.dp(4)); parent.addView(value);
+        TextView status = panel.label("请停车后读取。", 13, INK); status.setPadding(0, 0, 0, panel.dp(8)); parent.addView(status);
+        Runnable[] cancel = {null};
+        boolean[] open = {true};
+        TextView read = panel.button("读取健康度", () -> { });
+        read.setOnClickListener(v -> {
+            read.setEnabled(false); value.setText("-- %"); status.setText("正在读取车机数据…");
+            cancel[0] = adbConnection.readBatteryHealth(adbHost(), adbPort(), output -> {
+                if (!open[0]) return;
+                read.setEnabled(true);
+                Double percent = BatteryHealth.percent(output);
+                if (percent != null) {
+                    value.setText(String.format(java.util.Locale.getDefault(), "%.1f%%", percent));
+                    status.setText("本次读取 · 比亚迪车机 autoservice");
+                } else {
+                    String reason = output.startsWith("ADB") || output.startsWith("无线ADB") || output.startsWith("车机未接受") ? output
+                        : output.contains("Permission Denial") || output.contains("SecurityException") ? "车机未授权读取该数据。"
+                        : "未收到有效的健康度；此固件可能不支持该接口。";
+                    status.setText(reason);
+                }
+            });
+        });
+        parent.addView(read, new LinearLayout.LayoutParams(-2, -2));
+        return () -> { open[0] = false; if (cancel[0] != null) cancel[0].run(); };
     }
     private String adbHost() { return prefs.getString("adb_host", "127.0.0.1"); }
     private int adbPort() { return prefs.getInt("adb_port", 5555); }

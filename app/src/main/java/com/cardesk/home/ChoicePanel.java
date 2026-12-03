@@ -2,7 +2,6 @@ package com.cardesk.home;
 
 import android.app.Activity;
 import android.app.Dialog;
-import android.graphics.Color;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.view.Gravity;
@@ -30,7 +29,7 @@ public final class ChoicePanel {
         android.content.Context context = new android.view.ContextThemeWrapper(activity, android.R.style.Theme_Material_Light_NoActionBar);
         Dialog dialog = new Dialog(context); dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
         LinearLayout panel = new LinearLayout(context); panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setPadding(px(18, scale), px(14, scale), px(18, scale), px(14, scale)); panel.setBackground(shape(0xfff8f9fa, px(18, scale)));
+        panel.setPadding(px(18, scale), px(14, scale), px(18, scale), px(14, scale));
         LinearLayout header = new LinearLayout(context); header.setGravity(Gravity.CENTER_VERTICAL);
         TextView heading = text(context, title, 19, scale, 0xff273541); header.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
         TextView close = text(context, "关闭 ✕", 13, scale, 0xff526472); close.setPadding(px(12, scale), px(8, scale), px(12, scale), px(8, scale));
@@ -43,7 +42,7 @@ public final class ChoicePanel {
         }
         for (Item item : items) {
             LinearLayout row = new LinearLayout(context); row.setGravity(Gravity.CENTER_VERTICAL); row.setPadding(px(12, scale), px(5, scale), px(12, scale), px(5, scale));
-            row.setBackground(shape(item.selected ? 0xffe0ebfc : 0xffedf0f2, px(10, scale)));
+            row.setBackground(shape(item.selected ? 0xd1d3e6ff : 0x70ffffff, px(10, scale)));
             if (item.icon != null) {
                 ImageView icon = new ImageView(context); icon.setImageDrawable(item.icon); icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
                 row.addView(icon, new LinearLayout.LayoutParams(px(34, scale), px(34, scale)));
@@ -60,13 +59,10 @@ public final class ChoicePanel {
             row.setOnClickListener(v -> { dialog.dismiss(); item.action.run(); });
         }
         scroll.addView(list); panel.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
-        dialog.setContentView(panel); dialog.show(); Window window = dialog.getWindow();
-        if (window != null) {
-            window.setBackgroundDrawableResource(android.R.color.transparent);
-            int width = Math.min(px(510, scale), (int) (activity.getResources().getDisplayMetrics().widthPixels * .90f));
-            int height = Math.min(px(130 + Math.max(1, items.size()) * 58, scale), (int) (activity.getResources().getDisplayMetrics().heightPixels * .75f));
-            window.setLayout(width, height);
-        }
+        dialog.setContentView(panel); dialog.show();
+        int width = Math.min(px(510, scale), (int) (activity.getResources().getDisplayMetrics().widthPixels * .90f));
+        int height = Math.min(px(130 + Math.max(1, items.size()) * 58, scale), (int) (activity.getResources().getDisplayMetrics().heightPixels * .75f));
+        GlassDialog.style(dialog.getWindow(), panel, width, height, px(18, scale));
     }
     private static int px(float value, float scale) { return Math.max(1, (int) (value * scale + .5f)); }
     private static GradientDrawable shape(int color, int radius) { GradientDrawable d = new GradientDrawable(); d.setColor(color); d.setCornerRadius(radius); return d; }

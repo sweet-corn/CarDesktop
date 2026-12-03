@@ -147,6 +147,9 @@ public final class AdbConnectionManager {
         if (!VehicleBridge.isClimateCommand(command)) { complete.accept("不支持的空调操作"); return; }
         executeFixedCommand(host, port, VehicleBridge.startCommand(command), 8192, complete);
     }
+    Runnable readBatteryHealth(String host, int port, java.util.function.Consumer<String> complete) {
+        return executeFixedCommand(host, port, BatteryHealth.command(), 2048, complete);
+    }
     Runnable launchOnDisplay(String host, int port, android.content.ComponentName target, int display, java.util.function.Consumer<String> complete) {
         String component = target.flattenToString();
         if (display <= 0 || !component.matches("[a-zA-Z0-9_.$/]+")) { complete.accept("分屏启动参数无效"); return () -> { }; }

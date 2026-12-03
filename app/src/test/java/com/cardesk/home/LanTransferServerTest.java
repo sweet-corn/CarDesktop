@@ -30,7 +30,12 @@ public class LanTransferServerTest {
             URI url = URI.create(server.url());
             String host = url.getRawAuthority();
             assertTrue(request(url, "GET / HTTP/1.1\r\nHost: " + host + "\r\n\r\n").startsWith("HTTP/1.1 404"));
-            assertTrue(request(url, "GET " + url.getPath() + " HTTP/1.1\r\nHost: " + host + "\r\n\r\n").contains("上传到车机"));
+            String page = request(url, "GET " + url.getPath() + " HTTP/1.1\r\nHost: " + host + "\r\n\r\n");
+            assertTrue(page.contains("Referrer-Policy: same-origin")); // Keep the same-origin POST Origin header usable.
+            assertTrue(page.contains("id=b disabled>上传到车机"));
+            assertTrue(page.contains("b.onclick=async"));
+            assertTrue(page.contains("String.fromCharCode(10)"));
+            assertTrue(page.contains("b.disabled=false;</script>"));
             String post = "POST " + url.getPath() + "upload HTTP/1.1\r\nHost: " + host + "\r\nContent-Type: application/octet-stream\r\n";
             assertTrue(request(url, post + "Origin: http://invalid\r\nContent-Length: 3\r\n\r\nabc").startsWith("HTTP/1.1 403"));
             String authorized = post + "Origin: http://" + host + "\r\n";

@@ -9,7 +9,6 @@ import android.graphics.drawable.GradientDrawable;
 import android.view.Gravity;
 import android.view.View;
 import android.view.Window;
-import android.view.WindowManager;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.Switch;
@@ -126,7 +125,6 @@ public final class SettingsPanel {
     }
     public void show() {
         LinearLayout panel = new LinearLayout(context); panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setBackground(background(0xfffbfcff, 14)); panel.setClipToOutline(true);
         LinearLayout header = new LinearLayout(context); header.setGravity(Gravity.CENTER_VERTICAL);
         header.setPadding(dp(14), dp(4), dp(8), dp(4));
         TextView title = label("设置", 20, INK); title.setTypeface(null, Typeface.BOLD);
@@ -134,26 +132,19 @@ public final class SettingsPanel {
         header.addView(button("关闭", this::dismiss)); panel.addView(header, new LinearLayout.LayoutParams(-1, -2));
         View separator = new View(context); separator.setBackgroundColor(0xffdfe6ef); panel.addView(separator, new LinearLayout.LayoutParams(-1, dp(1)));
         LinearLayout body = new LinearLayout(context); panel.addView(body, new LinearLayout.LayoutParams(-1, 0, 1));
-        LinearLayout navigation = column(body, 21, 0xffeef3fa);
+        LinearLayout navigation = column(body, 21, 0x4bc5d5e9);
         for (int i = 0; i < categories.size(); i++) {
             final int index = i;
             TextView row = row(categories.get(i)); navigation.addView(row); tabs.add(row); row.setOnClickListener(v -> selectCategory(index));
         }
-        divider(body); menu = column(body, 30, 0xfff5f8fc); menuScroll = (ScrollView) menu.getParent();
-        divider(body); detail = column(body, 49, 0xfffbfcff); detailScroll = (ScrollView) detail.getParent();
+        divider(body); menu = column(body, 30, 0x29ffffff); menuScroll = (ScrollView) menu.getParent();
+        divider(body); detail = column(body, 49, 0x23ffffff); detailScroll = (ScrollView) detail.getParent();
         detail.setPadding(dp(14), dp(12), dp(14), dp(10));
         dialog.setContentView(panel); selectCategory(0);
         dialog.setOnDismissListener(d -> { clearDetail(); dismissed.run(); }); dialog.show();
-        Window window = dialog.getWindow();
-        if (window != null) {
-            window.setBackgroundDrawableResource(android.R.color.transparent);
-            window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
-            WindowManager.LayoutParams params = window.getAttributes(); params.dimAmount = .23f;
-            android.util.DisplayMetrics metrics = context.getResources().getDisplayMetrics();
-            boolean wide = metrics.widthPixels >= metrics.heightPixels;
-            params.width = Math.round(metrics.widthPixels * (wide ? .60f : .90f));
-            params.height = Math.round(metrics.heightPixels * (wide ? .72f : .62f));
-            window.setAttributes(params);
-        }
+        android.util.DisplayMetrics metrics = context.getResources().getDisplayMetrics();
+        boolean wide = metrics.widthPixels >= metrics.heightPixels;
+        GlassDialog.style(dialog.getWindow(), panel, Math.round(metrics.widthPixels * (wide ? .60f : .90f)),
+            Math.round(metrics.heightPixels * (wide ? .72f : .62f)), dp(14));
     }
 }
